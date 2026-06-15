@@ -1,10 +1,11 @@
-# React Coding Harness
+# Coding Harness
 
 An idempotent, agentic coding harness that drives **Claude Code (Sonnet 4.6)** in
-headless mode through a list of task specs. For each task it prompts the model to
-implement the change, runs your verification gates (lint → typecheck → test →
-build), feeds failures back to the model and retries, and commits the result when
-the task passes.
+headless mode through a list of task specs. It is **stack-agnostic** — it works
+with a project in any language by auto-detecting the stack (or letting you name
+the gates). For each task it prompts the model to implement the change, runs your
+verification gates (lint → test → build), feeds failures back to the model and
+retries, and commits the result when the task passes.
 
 The harness is stdlib-only — no `pip install`. `harness.py` is a thin entry point;
 the implementation lives in the `harness_core/` package, split one responsibility
@@ -18,7 +19,7 @@ harness-engineering/
 │   ├── frontmatter.py                 #   YAML-frontmatter parser
 │   ├── tasks.py                       #   Task model + spec loading
 │   ├── state.py                       #   resumable, idempotent run state
-│   ├── environment.py                 #   package-manager detection + gates
+│   ├── environment.py                 #   stack-profile detection + default gates
 │   ├── commands.py                    #   shell execution with logging
 │   ├── claude.py                      #   prompt building + headless invocation
 │   ├── git.py                         #   per-task commits
@@ -37,20 +38,20 @@ harness-engineering/
 - Python 3.8+
 - [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and
   authenticated (`claude --version` must work).
-- A React project with the npm scripts your gates reference (`lint`, `test`,
-  `build`, etc.).
+- A project in any language whose verification gates (lint / test / build, or
+  whatever you configure) are runnable from its root.
 
 ## Usage
 
 ```bash
 # Dry run: parse specs, show what would run and what would be skipped. No model calls.
-python3 harness.py --specs ./tasks --project-dir /path/to/react-app --dry-run
+python3 harness.py --specs ./tasks --project-dir /path/to/project --dry-run
 
 # List tasks and their current state.
-python3 harness.py --specs ./tasks --project-dir /path/to/react-app --list
+python3 harness.py --specs ./tasks --project-dir /path/to/project --list
 
 # Real run.
-python3 harness.py --specs ./tasks --project-dir /path/to/react-app
+python3 harness.py --specs ./tasks --project-dir /path/to/project
 ```
 
 `--specs` accepts a **directory** of task files (run in sorted filename order — use
@@ -81,6 +82,8 @@ root. Precedence, highest first:
 | `HARNESS_MODEL` | `--model` | `claude-opus-4-8` |
 | `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` |
+| `HARNESS_STACK` | `--stack` | `auto` |
+| `HARNESS_VERIFY` | `--verify` | (auto from stack) |
 | `HARNESS_PACKAGE_MANAGER` | `--package-manager` | `auto` |
 
 With `HARNESS_SPECS` and `HARNESS_PROJECT_DIR` set in `.env`, a run is just:
@@ -97,8 +100,8 @@ Each task is one Markdown file with YAML frontmatter. Copy `tasks/TEMPLATE.md`:
 ---
 id: T-001
 title: Add a dark mode toggle to the navbar
-verify:                 # optional — omit to use the default gates
-  - npm run lint
+verify:                 # optional — omit to use the auto-detected stack gates
+  - npm run lint        #   (use whatever commands fit the project's stack)
   - npm run test
   - npm run build
 ---
@@ -129,23 +132,40 @@ For each task, up to `--max-attempts` (default **5**) times:
 5. If still failing after the last attempt → **halt the run** so a human can look
    at the logs. Later tasks do not run.
 
-## Default gates
+## Verification gates
 
-Auto-detected from your lockfile (`pnpm` / `yarn` / `bun` / `npm`):
+Gates are the commands that prove a task is done — every one must exit `0`. They
+are resolved with this precedence (highest first):
 
-```
-<pm> run lint
-npx tsc --noEmit
-<pm> run test
-<pm> run build
-```
+1. **Per-task `verify:`** in a task's frontmatter.
+2. **Global override** — `--verify` (repeatable) or `HARNESS_VERIFY`
+   (`;;`-separated). Use this for any stack you want to set explicitly.
+3. **Auto-detected stack profile** — picked from marker files in `--project-dir`:
 
-Override globally with repeated `--verify` flags, or per task with the `verify:`
-frontmatter key.
+   | Stack | Detected by | Default gates |
+   |-------|-------------|---------------|
+   | `node` | `package.json` | `<pm> run lint`, `<pm> run test`, `<pm> run build` |
+   | `python` | `pyproject.toml` / `setup.py` | `ruff check .`, `pytest` |
+   | `rust` | `Cargo.toml` | `cargo fmt --check`, `cargo clippy … -D warnings`, `cargo test`, `cargo build` |
+   | `go` | `go.mod` | `gofmt -l .`, `go vet ./...`, `go test ./...`, `go build ./...` |
+   | `dotnet` | `*.sln` / `*.csproj` | `dotnet build`, `dotnet test` |
+   | `gradle` | `build.gradle[.kts]` | `./gradlew build`, `./gradlew test` |
+   | `maven` | `pom.xml` | `mvn -B verify` |
+   | `make` | `Makefile` | `make lint`, `make test` |
+
+   The `node` package manager (`pnpm`/`yarn`/`bun`/`npm`) is detected from the
+   lockfile; force it with `--package-manager`. Force a whole profile with
+   `--stack` (skips detection).
+4. **Generic fallback** — no markers matched. The harness runs **no** gates and
+   warns you to set `HARNESS_VERIFY` or per-task `verify:`.
+
+To support a stack not listed above, you don't touch any code — just set
+`HARNESS_VERIFY` once in `.env` (or `verify:` per task).
 
 > **Tests must exit, not watch.** The harness sets `CI=1` for gate commands, which
-> makes Vitest / Jest / CRA run once and exit. If your test script ignores `CI`,
-> point the gate at a non-watch command (e.g. `vitest run`, `jest --ci`).
+> makes JS test runners (Vitest / Jest / CRA) run once and exit. If your test
+> script ignores `CI`, point the gate at a non-watch command (e.g. `vitest run`,
+> `jest --ci`).
 
 ## Idempotency
 
@@ -176,13 +196,14 @@ A per-task `attempts_log` summary is also kept in `state.json`.
 | Flag | Default | Purpose |
 |------|---------|---------|
 | `--specs` | (required) | Task file or directory. |
-| `--project-dir` | `.` | Root of the React project the agent edits. |
+| `--project-dir` | `.` | Root of the project the agent edits (any stack). |
 | `--state-dir` | `<project-dir>/.harness` | Where state + logs are written. |
 | `--model` | `claude-opus-4-8` | Default model for the harness. |
 | `--coding-model` | `claude-sonnet-4-6` | Model used for the coding task. |
 | `--max-attempts` | `5` | Retries per task before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--permission-mode` | `acceptEdits` | Passed to `claude` (auto-accepts file edits). |
-| `--package-manager` | `auto` | Force `npm`/`pnpm`/`yarn`/`bun`. |
+| `--stack` | `auto` | Force a stack profile (`node`/`python`/`rust`/`go`/…) or auto-detect. |
+| `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |
 | `--verify` | (auto) | Override default gates globally (repeatable). |
 | `--dry-run` / `--list` | — | Inspect the plan / state without running. |

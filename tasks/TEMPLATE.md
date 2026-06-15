@@ -6,12 +6,13 @@ title: Short imperative title for the task
 # IDs of tasks that must pass before this one (documentation/ordering aid).
 depends_on: []
 # OPTIONAL: override the harness's default gates for this task.
-# Omit this key entirely to use the defaults (lint, typecheck, test, build).
+# Omit this key entirely to use the auto-detected stack's defaults.
 # Every command listed here must exit 0 for the task to be marked passed.
+# Use whatever commands fit the project's stack, e.g.:
 verify:
-  - npm run lint
-  - npm run test
-  - npm run build
+  - <lint command>
+  - <test command>
+  - <build command>
 ---
 
 ## Goal
@@ -21,8 +22,8 @@ outcome, not the implementation.
 
 ## Context
 
-Files, components, hooks, or patterns the implementer should know about.
-Point at the relevant parts of the codebase so the agent doesn't have to guess.
+Files, modules, or patterns the implementer should know about. Point at the
+relevant parts of the codebase so the agent doesn't have to guess.
 (Optional — delete if not needed.)
 
 ## Acceptance Criteria
@@ -33,7 +34,7 @@ and the `verify` commands above are run to check the computational ones.
 - [ ] Observable behaviour 1
 - [ ] Observable behaviour 2
 - [ ] A test covers the new behaviour
-- [ ] `npm run test`, `npm run lint`, and `npm run build` all exit 0
+- [ ] All verification gates (lint, test, build) exit 0
 
 ## Out of Scope
 
