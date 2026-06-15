@@ -42,9 +42,6 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     choices=["auto", "npm", "pnpm", "yarn", "bun"])
     ap.add_argument("--verify", action="append", default=None,
                     help="Override default gates globally (repeatable).")
-    ap.add_argument("--commit-prefix", default=defaults["commit_prefix"])
-    ap.add_argument("--no-git", dest="git", action="store_false", default=defaults["git"],
-                    help="Disable per-task commits.")
     ap.add_argument("--list", action="store_true", help="List tasks + state and exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Show what would run (no model calls) and exit.")
@@ -67,8 +64,6 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         claude_bin=args.claude_bin,
         package_manager=args.package_manager,
         verify_override=args.verify,
-        commit_prefix=args.commit_prefix,
-        git=args.git,
         max_failure_chars=args.max_failure_chars,
     )
 

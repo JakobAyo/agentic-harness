@@ -81,7 +81,6 @@ root. Precedence, highest first:
 | `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` |
 | `HARNESS_PACKAGE_MANAGER` | `--package-manager` | `auto` |
-| `HARNESS_GIT` | `--no-git` | `true` |
 
 With `HARNESS_SPECS` and `HARNESS_PROJECT_DIR` set in `.env`, a run is just:
 
@@ -185,5 +184,4 @@ A per-task `attempts_log` summary is also kept in `state.json`.
 | `--permission-mode` | `acceptEdits` | Passed to `claude` (auto-accepts file edits). |
 | `--package-manager` | `auto` | Force `npm`/`pnpm`/`yarn`/`bun`. |
 | `--verify` | (auto) | Override default gates globally (repeatable). |
-| `--no-git` | off | Disable per-task commits. |
 | `--dry-run` / `--list` | — | Inspect the plan / state without running. |

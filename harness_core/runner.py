@@ -71,14 +71,14 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
 
         if verify_ok:
             commit = None
-            if settings.git and is_git_repo(settings.project_dir):
+            if is_git_repo(settings.project_dir):
                 commit = git_commit(
                     settings.project_dir,
-                    f"{settings.commit_prefix} {task.id} {task.title}",
+                    f"{task.id} {task.title}",
                     settings.claude_bin,
                 )
                 print(f"  committed: {commit or '(nothing to commit)'}")
-            elif settings.git:
+            else:
                 print("  ! git commit skipped (project dir is not a git repo)")
             rec.update(status="passed", attempts=attempt, commit=commit,
                        updated_at=_now())

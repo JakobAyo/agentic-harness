@@ -23,7 +23,6 @@ DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_CLAUDE_BIN = "claude"
-DEFAULT_COMMIT_PREFIX = "harness:"
 DEFAULT_PACKAGE_MANAGER = "auto"
 DEFAULT_PROJECT_DIR = "."
 STATE_VERSION = 1
@@ -91,13 +90,6 @@ def env_int(key: str, default: int) -> int:
         return default
 
 
-def env_bool(key: str, default: bool) -> bool:
-    val = os.environ.get(key)
-    if val in (None, ""):
-        return default
-    return val.strip().lower() in ("1", "true", "yes", "on")
-
-
 def env_defaults() -> dict:
     """Resolve every env-overridable default (call after load_dotenv)."""
     return {
@@ -110,9 +102,7 @@ def env_defaults() -> dict:
         "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
         "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
-        "commit_prefix": env_str("HARNESS_COMMIT_PREFIX", DEFAULT_COMMIT_PREFIX),
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
-        "git": env_bool("HARNESS_GIT", True),
     }
 
 
@@ -133,8 +123,6 @@ class Settings:
     claude_bin: str
     package_manager: str
     verify_override: list[str] | None
-    commit_prefix: str
-    git: bool
     max_failure_chars: int
 
     @property
