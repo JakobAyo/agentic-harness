@@ -1,6 +1,9 @@
 # Harness state + per-attempt logs (regenerated on every run)
 .harness/
 
+# Local configuration (copy .env.example -> .env). Never commit secrets/paths.
+.env
+
 # Python
 __pycache__/
 *.py[cod]

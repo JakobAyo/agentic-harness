@@ -1,0 +1,142 @@
+"""Configuration: built-in defaults, .env loading, and resolved Settings.
+
+Precedence (highest first): explicit CLI flag > real environment variable /
+.env value > built-in default. The .env loader never overwrites a variable
+that is already present in the real environment, so exported shell vars win
+over the file.
+
+Stdlib only -- no python-dotenv dependency.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+# --------------------------------------------------------------------------- #
+# Built-in defaults
+# --------------------------------------------------------------------------- #
+
+DEFAULT_MODEL = "claude-opus-4-8"
+DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
+DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_PERMISSION_MODE = "acceptEdits"
+DEFAULT_CLAUDE_BIN = "claude"
+DEFAULT_COMMIT_PREFIX = "harness:"
+DEFAULT_PACKAGE_MANAGER = "auto"
+DEFAULT_PROJECT_DIR = "."
+STATE_VERSION = 1
+MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
+
+# Repo root = the directory that contains this package. The committed
+# .env / .env.example live here.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+# --------------------------------------------------------------------------- #
+# .env loading
+# --------------------------------------------------------------------------- #
+
+def load_dotenv(path: Path | None = None) -> dict:
+    """Load KEY=VALUE pairs from a .env file into os.environ.
+
+    Returns the dict of values found in the file. Existing environment
+    variables are never overwritten (real env > .env). Supports blank lines,
+    `# comment` lines, an optional `export ` prefix, and single/double quoted
+    values. If `path` is None, looks for `.env` in the current working
+    directory first, then in the repo root.
+    """
+    candidates = [path] if path else [Path.cwd() / ".env", REPO_ROOT / ".env"]
+    env_file = next((c for c in candidates if c and c.is_file()), None)
+    if env_file is None:
+        return {}
+
+    found: dict = {}
+    for raw in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key, val = key.strip(), val.strip()
+        if not key:
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        found[key] = val
+        os.environ.setdefault(key, val)  # real env wins
+    return found
+
+
+# --------------------------------------------------------------------------- #
+# Typed env readers
+# --------------------------------------------------------------------------- #
+
+def env_str(key: str, default):
+    val = os.environ.get(key)
+    return val if val not in (None, "") else default
+
+
+def env_int(key: str, default: int) -> int:
+    val = os.environ.get(key)
+    if val in (None, ""):
+        return default
+    try:
+        return int(val)
+    except ValueError:
+        return default
+
+
+def env_bool(key: str, default: bool) -> bool:
+    val = os.environ.get(key)
+    if val in (None, ""):
+        return default
+    return val.strip().lower() in ("1", "true", "yes", "on")
+
+
+def env_defaults() -> dict:
+    """Resolve every env-overridable default (call after load_dotenv)."""
+    return {
+        "specs": env_str("HARNESS_SPECS", None),
+        "project_dir": env_str("HARNESS_PROJECT_DIR", DEFAULT_PROJECT_DIR),
+        "state_dir": env_str("HARNESS_STATE_DIR", None),
+        "model": env_str("HARNESS_MODEL", DEFAULT_MODEL),
+        "coding_model": env_str("HARNESS_CODING_MODEL", DEFAULT_CODING_MODEL),
+        "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
+        "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
+        "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
+        "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
+        "commit_prefix": env_str("HARNESS_COMMIT_PREFIX", DEFAULT_COMMIT_PREFIX),
+        "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
+        "git": env_bool("HARNESS_GIT", True),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Resolved settings (replaces the argparse Namespace passed around the runner)
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Settings:
+    specs: Path
+    project_dir: Path
+    state_dir: Path
+    logs_root: Path
+    model: str
+    coding_model: str
+    max_attempts: int
+    permission_mode: str
+    claude_bin: str
+    package_manager: str
+    verify_override: list[str] | None
+    commit_prefix: str
+    git: bool
+    max_failure_chars: int
+
+    @property
+    def state_path(self) -> Path:
+        return self.state_dir / "state.json"

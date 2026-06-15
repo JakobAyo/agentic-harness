@@ -6,14 +6,28 @@ implement the change, runs your verification gates (lint → typecheck → test 
 build), feeds failures back to the model and retries, and commits the result when
 the task passes.
 
-The harness is a single stdlib-only Python file (`harness.py`) — no `pip install`.
+The harness is stdlib-only — no `pip install`. `harness.py` is a thin entry point;
+the implementation lives in the `harness_core/` package, split one responsibility
+per module.
 
 ```
 harness-engineering/
-├── harness.py                         # the harness
+├── harness.py                         # entry point (python3 harness.py ...)
+├── harness_core/                      # implementation, one responsibility / file
+│   ├── config.py                      #   defaults, .env loading, Settings
+│   ├── frontmatter.py                 #   YAML-frontmatter parser
+│   ├── tasks.py                       #   Task model + spec loading
+│   ├── state.py                       #   resumable, idempotent run state
+│   ├── environment.py                 #   package-manager detection + gates
+│   ├── commands.py                    #   shell execution with logging
+│   ├── claude.py                      #   prompt building + headless invocation
+│   ├── git.py                         #   per-task commits
+│   ├── runner.py                      #   the per-task feedback loop
+│   └── cli.py                         #   argument parsing + wiring
 ├── tasks/
 │   ├── TEMPLATE.md                    # copy this to author new tasks
 │   └── 001-example-dark-mode-toggle.md
+├── .env.example                       # copy to .env to set defaults
 └── README.md
 ```
 
@@ -40,6 +54,40 @@ python3 harness.py --specs ./tasks --project-dir /path/to/react-app
 
 `--specs` accepts a **directory** of task files (run in sorted filename order — use
 numeric prefixes like `001-`, `002-`) or a **single** `.md` file (one task).
+
+## Configuration (`.env`)
+
+Defaults can be set in a `.env` file so you don't have to repeat flags. Copy the
+template and edit it:
+
+```bash
+cp .env.example .env
+```
+
+`.env` is loaded from the current working directory first, then from the repo
+root. Precedence, highest first:
+
+**explicit CLI flag → real (exported) environment variable → `.env` → built-in default**
+
+`.env` is gitignored; `.env.example` is committed. Common variables (see
+`.env.example` for the full list):
+
+| Variable | CLI flag | Default |
+|----------|----------|---------|
+| `HARNESS_PROJECT_DIR` | `--project-dir` | `.` |
+| `HARNESS_SPECS` | `--specs` | (required) |
+| `HARNESS_STATE_DIR` | `--state-dir` | `<project-dir>/.harness` |
+| `HARNESS_MODEL` | `--model` | `claude-opus-4-8` |
+| `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` |
+| `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` |
+| `HARNESS_PACKAGE_MANAGER` | `--package-manager` | `auto` |
+| `HARNESS_GIT` | `--no-git` | `true` |
+
+With `HARNESS_SPECS` and `HARNESS_PROJECT_DIR` set in `.env`, a run is just:
+
+```bash
+python3 harness.py
+```
 
 ## Writing tasks
 
@@ -131,7 +179,8 @@ A per-task `attempts_log` summary is also kept in `state.json`.
 | `--specs` | (required) | Task file or directory. |
 | `--project-dir` | `.` | Root of the React project the agent edits. |
 | `--state-dir` | `<project-dir>/.harness` | Where state + logs are written. |
-| `--model` | `claude-sonnet-4-6` | Model used for coding. |
+| `--model` | `claude-opus-4-8` | Default model for the harness. |
+| `--coding-model` | `claude-sonnet-4-6` | Model used for the coding task. |
 | `--max-attempts` | `5` | Retries per task before halting. |
 | `--permission-mode` | `acceptEdits` | Passed to `claude` (auto-accepts file edits). |
 | `--package-manager` | `auto` | Force `npm`/`pnpm`/`yarn`/`bun`. |
