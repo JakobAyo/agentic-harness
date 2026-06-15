@@ -97,7 +97,6 @@ Each task is one Markdown file with YAML frontmatter. Copy `tasks/TEMPLATE.md`:
 ---
 id: T-001
 title: Add a dark mode toggle to the navbar
-depends_on: []
 verify:                 # optional — omit to use the default gates
   - npm run lint
   - npm run test
@@ -182,6 +181,7 @@ A per-task `attempts_log` summary is also kept in `state.json`.
 | `--model` | `claude-opus-4-8` | Default model for the harness. |
 | `--coding-model` | `claude-sonnet-4-6` | Model used for the coding task. |
 | `--max-attempts` | `5` | Retries per task before halting. |
+| `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--permission-mode` | `acceptEdits` | Passed to `claude` (auto-accepts file edits). |
 | `--package-manager` | `auto` | Force `npm`/`pnpm`/`yarn`/`bun`. |
 | `--verify` | (auto) | Override default gates globally (repeatable). |

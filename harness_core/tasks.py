@@ -13,7 +13,6 @@ from .frontmatter import parse_frontmatter
 class Task:
     id: str
     title: str
-    depends_on: list[str]
     verify: list[str] | None  # None => use harness default gates
     body: str
     path: Path
@@ -63,7 +62,6 @@ def load_tasks(specs: Path) -> list[Task]:
         tasks.append(Task(
             id=tid,
             title=str(meta.get("title") or tid),
-            depends_on=_as_list(meta.get("depends_on")),
             verify=verify,
             body=body,
             path=p,

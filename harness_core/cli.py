@@ -32,6 +32,9 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--coding-model", default=defaults["coding_model"],
                     help="Model used for the coding task (HARNESS_CODING_MODEL).")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
+    ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
+                    help="How much failing output to feed back to the model on retry "
+                         "(HARNESS_MAX_FAILURE_CHARS).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode (HARNESS_PERMISSION_MODE).")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
@@ -89,8 +92,6 @@ def main() -> int:
     load_dotenv()
     defaults = env_defaults()
     args = build_parser(defaults).parse_args()
-    # max_failure_chars is .env-only (no flag); attach it for Settings.
-    args.max_failure_chars = defaults["max_failure_chars"]
 
     if not args.specs:
         print("error: no specs given. Pass --specs or set HARNESS_SPECS in .env.",

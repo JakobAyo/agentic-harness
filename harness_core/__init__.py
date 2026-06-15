@@ -27,14 +27,3 @@ The implementation is split by responsibility:
   runner       -- the per-task feedback loop
   cli          -- argument parsing + wiring (entrypoint: main)
 """
-
-from __future__ import annotations
-
-__all__ = ["main"]
-
-
-def main() -> int:
-    """Lazy entrypoint so `import harness_core` stays cheap."""
-    from .cli import main as _main
-
-    return _main()
