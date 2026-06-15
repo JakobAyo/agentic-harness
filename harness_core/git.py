@@ -1,4 +1,4 @@
-"""Git helpers: detect a work tree and commit per task."""
+"""Git helpers: detect a work tree and let the git-committer agent commit."""
 
 from __future__ import annotations
 
@@ -14,13 +14,14 @@ def is_git_repo(project_dir: Path) -> bool:
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
-def git_commit(project_dir: Path, message: str) -> str | None:
-    subprocess.run(["git", "add", "-A"], cwd=str(project_dir),
-                   capture_output=True, text=True)
-    r = subprocess.run(["git", "commit", "-m", message],
-                       cwd=str(project_dir), capture_output=True, text=True)
-    if r.returncode != 0:
-        return None  # nothing to commit, or commit failed
+def git_commit(project_dir: Path, message: str,
+               claude_bin: str = "claude") -> str | None:
+    """Hand the staging + commit off to the git-committer agent."""
+    subprocess.run(
+        [claude_bin, "-p", f"@git-committer commit the current changes ({message})",
+         "--permission-mode", "bypassPermissions"],
+        cwd=str(project_dir),
+    )
     sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(project_dir),
                          capture_output=True, text=True).stdout.strip()
     return sha or None
