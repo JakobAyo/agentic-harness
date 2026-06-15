@@ -22,6 +22,7 @@ harness-engineering/
 │   ├── commands.py                    #   shell execution with logging
 │   ├── claude.py                      #   prompt building + headless invocation
 │   ├── git.py                         #   per-task commits
+│   ├── reporter.py                    #   color-aware wrapper for run output
 │   ├── runner.py                      #   the per-task feedback loop
 │   └── cli.py                         #   argument parsing + wiring
 ├── tasks/

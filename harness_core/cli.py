@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .config import Settings, env_defaults, load_dotenv
+from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
 from .state import State
 from .tasks import Task, load_tasks
@@ -68,19 +69,20 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     )
 
 
-def cmd_list(tasks: list[Task], state: State) -> None:
-    print(f"{'STATUS':<10} {'ID':<12} TITLE")
-    for t in tasks:
-        print(f"{state.status_of(t):<10} {t.id:<12} {t.title}")
+def cmd_list(tasks: list[Task], state: State, reporter: Reporter) -> None:
+    reporter.task_list(tasks, state)
 
 
-def cmd_dry_run(tasks: list[Task], state: State, settings: Settings) -> None:
+def cmd_dry_run(tasks: list[Task], state: State, settings: Settings,
+                reporter: Reporter) -> None:
     base_gates = resolve_gates(settings)
+    rows = []
     for t in tasks:
         gates = t.verify if t.verify is not None else base_gates
         status = state.status_of(t)
         action = "SKIP (passed)" if state.is_passed(t) else "RUN"
-        print(f"  [{action}] {t.id} ({status}) gates={gates}")
+        rows.append((action, t.id, status, gates))
+    reporter.dry_run(rows)
 
 
 def main() -> int:
@@ -105,17 +107,16 @@ def main() -> int:
         return 2
 
     state = State.load(settings.state_path)
+    reporter = Reporter()
 
     if args.list:
-        cmd_list(tasks, state)
+        cmd_list(tasks, state, reporter)
         return 0
 
-    print(f"harness: {len(tasks)} task(s) | project={settings.project_dir} | "
-          f"coding-model={settings.coding_model}")
-    print(f"state:   {settings.state_dir}")
+    reporter.run_header(len(tasks), settings)
 
     if args.dry_run:
-        cmd_dry_run(tasks, state, settings)
+        cmd_dry_run(tasks, state, settings, reporter)
         return 0
 
     # Preflight: the claude binary must be runnable.
@@ -125,4 +126,4 @@ def main() -> int:
               "Claude Code or pass --claude-bin.", file=sys.stderr)
         return 2
 
-    return run_tasks(tasks, state, settings)
+    return run_tasks(tasks, state, settings, reporter)

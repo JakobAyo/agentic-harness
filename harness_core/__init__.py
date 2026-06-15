@@ -24,6 +24,7 @@ The implementation is split by responsibility:
   commands     -- shell command execution with logging
   claude       -- prompt building + headless Claude Code invocation
   git          -- per-task commits
+  reporter     -- color-aware wrapper for all run/process output
   runner       -- the per-task feedback loop
   cli          -- argument parsing + wiring (entrypoint: main)
 """
