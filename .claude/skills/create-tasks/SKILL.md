@@ -1,0 +1,106 @@
+---
+name: create-tasks
+description: Author task specs for the coding harness (harness.py), for a project in any language/stack. Use when the user wants to create a task, a task list, or a backlog for the harness to run — turns a feature/bug/refactor request into one or more numbered tasks/NNN-*.md files that strictly follow tasks/TEMPLATE.md.
+---
+
+# Create harness tasks
+
+Turn a request into one or more task spec files under `tasks/`, each strictly
+following `tasks/TEMPLATE.md`. The harness (`harness.py`) reads these files in
+sorted filename order and drives Claude Code through them one at a time.
+
+## When to use
+
+The user wants to create work for the harness: "make a task for X", "create a
+task list to build Y", "add tasks to refactor Z". Each task should be **one
+coherent change that ends in a single passing commit**. Split anything larger
+into several ordered tasks.
+
+## Workflow
+
+1. **Read the template first.** Open `tasks/TEMPLATE.md` and treat its structure
+   as canonical (frontmatter keys + Goal / Context / Acceptance Criteria / Out of
+   Scope). Look at `tasks/001-example-dark-mode-toggle.md` for a filled example.
+
+2. **Understand the target project.** Tasks describe changes to the *target
+   project* the harness edits (the `--project-dir`), in whatever language/stack
+   it uses, not to this harness repo. If the user's request is vague about
+   files/modules, ask 1–2 sharp questions or note reasonable assumptions in the
+   Context section rather than inventing specifics. Don't fabricate file paths
+   you haven't been told about — describe the behaviour and let Context point at
+   what you do know.
+
+3. **Decompose.** Break the request into the smallest set of independently
+   commit-able tasks. One task = one commit. If task B needs task A's output,
+   list A in B's `depends_on`. Keep dependencies linear and honest.
+
+4. **Number the files.** Scan `tasks/` for existing `NNN-*.md` files (ignore
+   `TEMPLATE.md` and anything starting with `_` or `.`). Continue the sequence:
+   next prefix = highest existing number + 1, zero-padded to 3 digits. Filenames
+   are `NNN-kebab-case-title.md`. **Sorted filename order is execution order** —
+   number dependencies before dependents.
+
+5. **Assign unique ids.** Use `T-NNN` matching the file prefix (e.g.
+   `004-add-search.md` → `id: T-004`). Ids must be globally unique across all
+   task files and must never be recycled — the harness keys its state on them.
+
+6. **Write each file** following the format rules below. Then validate.
+
+7. **Validate** by running a dry run (no model calls):
+   ```bash
+   python3 harness.py --specs ./tasks --project-dir <project> --dry-run
+   ```
+   or `--list` to see each task's state. Fix any parse errors (e.g. a
+   "duplicate task id" error means an id collides). Tell the user the files you
+   created and that they passed the dry run.
+
+## Frontmatter — strict format
+
+The harness uses a **minimal YAML parser**, not full YAML. Only these forms are
+supported, so do not exceed them:
+
+- `key: scalar` — e.g. `id: T-004`, `title: Add a search box`
+- inline list `key: [a, b]` — e.g. `depends_on: [T-002, T-003]`
+- block list:
+  ```yaml
+  verify:
+    - <lint command>
+    - <test command>
+  ```
+- `#` comment lines and blank lines are ignored.
+
+Do **not** use nested maps, multiline (`|`/`>`) scalars, anchors, or any other
+YAML feature — the parser will silently mishandle them.
+
+Keys:
+
+| Key | Required | Notes |
+|-----|----------|-------|
+| `id` | yes | `T-NNN`, unique, never recycled. |
+| `title` | yes | Short imperative phrase; used in the commit message. |
+| `depends_on` | yes | List of ids that must pass first (use `[]` if none). |
+| `verify` | no | **Omit entirely** to use the harness's auto-detected stack gates (lint/test/build for the detected stack). Only include it to override gates for this one task, using commands that fit the project's stack. An explicit list — even `[]` — replaces the defaults. |
+
+## Body — strict format
+
+Mirror `TEMPLATE.md`. The whole body is sent to the model verbatim, so make it
+concrete and self-contained.
+
+- **## Goal** (required) — one or two sentences on *what* to build and *why*,
+  framed as an observable outcome, not an implementation.
+- **## Context** (optional — delete the heading if unused) — files, modules,
+  patterns, and existing test conventions the implementer should know.
+- **## Acceptance Criteria** (required) — a `- [ ]` checklist of observable,
+  verifiable behaviours. Always include a final item asserting the gates pass,
+  e.g. `- [ ] All verification gates (lint, test, build) exit 0`. At least one
+  criterion should require a test covering the new behaviour.
+- **## Out of Scope** (optional — delete if unused) — explicitly excluded work,
+  to keep the agent from wandering.
+
+## Quality bar
+
+- Acceptance criteria are observable and checkable, not "code is clean".
+- Each task is independently commit-able and minimal.
+- `depends_on` and file numbering agree (a dependency has a lower number).
+- No invented file paths; assumptions live in Context, phrased as assumptions.
+- The dry run parses every file with no errors and no duplicate ids.
