@@ -2,11 +2,12 @@
 """
 Agentic coding harness for React projects.
 
-Drives Claude Code (Sonnet 4.6) in headless mode over a list of task specs.
+Drives Claude Code in headless mode over a list of task specs. The default
+model is Opus 4.8; the coding task itself is run with Sonnet 4.6.
 For each task it:
   1. Skips the task if it already passed and its spec content is unchanged
      (idempotent: the only thing that changes a run is the specs file).
-  2. Prompts Sonnet 4.6 (`claude -p`) to implement the task.
+  2. Prompts the coding model (`claude -p`) to implement the task.
   3. Runs the verification gates (lint / typecheck / test / build).
   4. On failure, feeds the failing command + output back to the model and
      retries, up to --max-attempts times.
@@ -34,7 +35,8 @@ from pathlib import Path
 # Defaults
 # --------------------------------------------------------------------------- #
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+DEFAULT_MODEL = "claude-opus-4-8"
+DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_CLAUDE_BIN = "claude"
@@ -403,11 +405,11 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
 
     prev_failure: str | None = None
     for attempt in range(1, cfg.max_attempts + 1):
-        print(f"  -> attempt {attempt}/{cfg.max_attempts}: invoking {cfg.model} ...")
+        print(f"  -> attempt {attempt}/{cfg.max_attempts}: invoking {cfg.coding_model} ...")
         claude_log = log_base / f"attempt-{attempt}.claude.log"
         ok_claude, _ = invoke_claude(
             build_prompt(task, verify_cmds, prev_failure),
-            cfg.project_dir, cfg.model, cfg.permission_mode,
+            cfg.project_dir, cfg.coding_model, cfg.permission_mode,
             cfg.claude_bin, claude_log,
         )
         if not ok_claude:
@@ -461,14 +463,18 @@ def cmd_list(tasks: list[Task], state: State) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Agentic coding harness for React (Sonnet 4.6).")
+    ap = argparse.ArgumentParser(
+        description="Agentic coding harness for React (default Opus 4.8; codes with Sonnet 4.6).")
     ap.add_argument("--specs", required=True,
                     help="Path to a task .md file or a directory of task .md files.")
     ap.add_argument("--project-dir", default=".",
                     help="Root of the React project the agent edits (default: .).")
     ap.add_argument("--state-dir", default=None,
                     help="Where to store state + logs (default: <project-dir>/.harness).")
-    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--model", default=DEFAULT_MODEL,
+                    help="Default model for the harness (default: claude-opus-4-8).")
+    ap.add_argument("--coding-model", default=DEFAULT_CODING_MODEL,
+                    help="Model used for the coding task (default: claude-sonnet-4-6).")
     ap.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS)
     ap.add_argument("--permission-mode", default=DEFAULT_PERMISSION_MODE,
                     help="claude --permission-mode (default: acceptEdits).")
@@ -508,7 +514,7 @@ def main() -> int:
         cmd_list(tasks, state)
         return 0
 
-    print(f"harness: {len(tasks)} task(s) | project={cfg.project_dir} | pm={pm} | model={cfg.model}")
+    print(f"harness: {len(tasks)} task(s) | project={cfg.project_dir} | pm={pm} | coding-model={cfg.coding_model}")
     print(f"state:   {state_dir}")
 
     if cfg.dry_run:
