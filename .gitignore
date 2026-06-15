@@ -1,0 +1,15 @@
+# Harness state + per-attempt logs (regenerated on every run)
+.harness/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
