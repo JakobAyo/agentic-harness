@@ -1,11 +1,34 @@
-"""Environment detection: package manager + default verification gates."""
+"""Environment detection: stack profile + default verification gates.
+
+The harness's only real stack dependency is *"what commands prove a task is
+done"* -- and that is just a list of shell strings. This module turns a
+project directory into a sensible *default* list of those commands by detecting
+the stack from marker files (``package.json`` -> node, ``Cargo.toml`` -> rust,
+``go.mod`` -> go, ...).
+
+The result is only a default. The final gates for a task are resolved in
+``runner.resolve_gates`` with this precedence (highest first):
+
+    per-task ``verify:`` frontmatter  >  --verify / HARNESS_VERIFY  >
+    auto-detected profile  >  generic fallback (no gates)
+
+So a common stack runs with zero configuration, and anything exotic is one
+``HARNESS_VERIFY=...`` line in ``.env`` away -- no code change required.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable, List
 
+
+# --------------------------------------------------------------------------- #
+# node package-manager detection (one profile's internal detail)
+# --------------------------------------------------------------------------- #
 
 def detect_package_manager(project_dir: Path) -> str:
+    """Pick a JS package manager from the lockfile (npm if none found)."""
     lockfiles = {
         "pnpm-lock.yaml": "pnpm",
         "yarn.lock": "yarn",
@@ -18,10 +41,69 @@ def detect_package_manager(project_dir: Path) -> str:
     return "npm"
 
 
-def default_verify(pm: str) -> list[str]:
-    return [
-        f"{pm} run lint",
-        "npx tsc --noEmit",
-        f"{pm} run test",
-        f"{pm} run build",
-    ]
+def _node_gates(project_dir: Path, pm: str) -> List[str]:
+    if pm in (None, "", "auto"):
+        pm = detect_package_manager(project_dir)
+    return [f"{pm} run lint", f"{pm} run test", f"{pm} run build"]
+
+
+# --------------------------------------------------------------------------- #
+# Stack profiles
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class Profile:
+    """A stack: a name, the marker files that identify it, and its default
+    gates. ``markers`` are matched with ``Path.glob`` (so ``*.csproj`` works).
+    ``gates`` receives (project_dir, package_manager) and returns the commands.
+    """
+    name: str
+    markers: tuple
+    gates: Callable[[Path, str], List[str]]
+
+
+# Ordered most-specific first. Language/ecosystem markers win over a bare
+# Makefile, which is the last resort before the generic (no-gates) profile.
+PROFILES = (
+    Profile("node", ("package.json",), _node_gates),
+    Profile("python", ("pyproject.toml", "setup.py", "setup.cfg"),
+            lambda d, pm: ["ruff check .", "pytest"]),
+    Profile("rust", ("Cargo.toml",),
+            lambda d, pm: ["cargo fmt --check",
+                           "cargo clippy --all-targets -- -D warnings",
+                           "cargo test", "cargo build"]),
+    Profile("go", ("go.mod",),
+            lambda d, pm: ["gofmt -l .", "go vet ./...",
+                           "go test ./...", "go build ./..."]),
+    Profile("dotnet", ("*.sln", "*.csproj", "*.fsproj"),
+            lambda d, pm: ["dotnet build", "dotnet test"]),
+    Profile("gradle", ("build.gradle", "build.gradle.kts"),
+            lambda d, pm: ["./gradlew build", "./gradlew test"]),
+    Profile("maven", ("pom.xml",), lambda d, pm: ["mvn -B verify"]),
+    Profile("make", ("Makefile", "makefile", "GNUmakefile"),
+            lambda d, pm: ["make lint", "make test"]),
+)
+
+GENERIC = Profile("generic", (), lambda d, pm: [])
+
+
+def known_stacks() -> List[str]:
+    """Profile names accepted by --stack / HARNESS_STACK (plus 'generic')."""
+    return [p.name for p in PROFILES] + [GENERIC.name]
+
+
+def _matches(project_dir: Path, profile: Profile) -> bool:
+    return any(any(project_dir.glob(m)) for m in profile.markers)
+
+
+def resolve_profile(project_dir: Path, stack: str = "auto") -> Profile:
+    """Resolve a stack profile.
+
+    ``stack`` forces a profile by name; ``"auto"`` (default) detects it from
+    marker files. An unknown name or no detected match falls back to the
+    generic (no default gates) profile.
+    """
+    stack = (stack or "auto").strip()
+    if stack != "auto":
+        return next((p for p in (*PROFILES, GENERIC) if p.name == stack), GENERIC)
+    return next((p for p in PROFILES if _matches(project_dir, p)), GENERIC)

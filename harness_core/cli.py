@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .config import Settings, env_defaults, load_dotenv
+from .environment import known_stacks, resolve_profile
 from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
 from .state import State
@@ -19,13 +20,14 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     CLI flags override them."""
     ap = argparse.ArgumentParser(
         prog="harness",
-        description="Agentic coding harness for React (default Opus 4.8; codes with Sonnet 4.6). "
-                    "Defaults can be set in a .env file; CLI flags override them.")
+        description="Stack-agnostic agentic coding harness (default Opus 4.8; codes with "
+                    "Sonnet 4.6). Auto-detects the project's stack for default gates; "
+                    "defaults can be set in a .env file and CLI flags override them.")
     ap.add_argument("--specs", default=defaults["specs"],
                     help="Path to a task .md file or a directory of task .md files "
                          "(or set HARNESS_SPECS).")
     ap.add_argument("--project-dir", default=defaults["project_dir"],
-                    help="Root of the React project the agent edits (HARNESS_PROJECT_DIR).")
+                    help="Root of the project the agent edits (HARNESS_PROJECT_DIR).")
     ap.add_argument("--state-dir", default=defaults["state_dir"],
                     help="Where to store state + logs (default: <project-dir>/.harness).")
     ap.add_argument("--model", default=defaults["model"],
@@ -39,10 +41,15 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode (HARNESS_PERMISSION_MODE).")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
+    ap.add_argument("--stack", default=defaults["stack"],
+                    help="Force a stack profile instead of auto-detecting (HARNESS_STACK). "
+                         "One of: auto | " + " | ".join(known_stacks()) + ".")
     ap.add_argument("--package-manager", default=defaults["package_manager"],
-                    choices=["auto", "npm", "pnpm", "yarn", "bun"])
+                    choices=["auto", "npm", "pnpm", "yarn", "bun"],
+                    help="JS package manager for the 'node' stack (ignored by other stacks).")
     ap.add_argument("--verify", action="append", default=None,
-                    help="Override default gates globally (repeatable).")
+                    help="Override default gates globally (repeatable; or set "
+                         "HARNESS_VERIFY, ';;'-separated).")
     ap.add_argument("--list", action="store_true", help="List tasks + state and exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Show what would run (no model calls) and exit.")
@@ -64,6 +71,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         permission_mode=args.permission_mode,
         claude_bin=args.claude_bin,
         package_manager=args.package_manager,
+        stack=args.stack,
         verify_override=args.verify,
         max_failure_chars=args.max_failure_chars,
     )
@@ -95,6 +103,10 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
+    # An explicit --verify wins; otherwise fall back to HARNESS_VERIFY (.env).
+    if args.verify is None:
+        args.verify = defaults["verify"]
+
     settings = settings_from_args(args)
 
     try:
@@ -113,7 +125,17 @@ def main() -> int:
         cmd_list(tasks, state, reporter)
         return 0
 
-    reporter.run_header(len(tasks), settings)
+    stack_name = resolve_profile(settings.project_dir, settings.stack).name
+    gate_source = ("--verify/HARNESS_VERIFY" if settings.verify_override
+                   else f"{stack_name} stack")
+    reporter.run_header(len(tasks), settings, gate_source)
+
+    # Warn if tasks relying on default gates would run with none configured.
+    if not settings.verify_override and not resolve_gates(settings):
+        reporter.warn(
+            f"no default gates for this project (stack: {stack_name}). Tasks "
+            "without their own `verify:` will run with NO checks -- set "
+            "HARNESS_VERIFY or add per-task verify:.")
 
     if args.dry_run:
         cmd_dry_run(tasks, state, settings, reporter)

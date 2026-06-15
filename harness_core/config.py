@@ -23,7 +23,8 @@ DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_CLAUDE_BIN = "claude"
-DEFAULT_PACKAGE_MANAGER = "auto"
+DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
+DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
 DEFAULT_PROJECT_DIR = "."
 STATE_VERSION = 1
 MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
@@ -90,6 +91,20 @@ def env_int(key: str, default: int) -> int:
         return default
 
 
+def parse_verify(val) -> list | None:
+    """Parse HARNESS_VERIFY into a list of commands (None if unset).
+
+    Commands are separated by newlines or a literal ``;;`` (so multiple gates
+    fit on one .env line). Blank entries are dropped. An explicit value -- even
+    a single command -- overrides the auto-detected gates entirely.
+    """
+    if val in (None, ""):
+        return None
+    cmds = [line.strip() for line in val.replace(";;", "\n").splitlines()
+            if line.strip()]
+    return cmds or None
+
+
 def env_defaults() -> dict:
     """Resolve every env-overridable default (call after load_dotenv)."""
     return {
@@ -102,6 +117,8 @@ def env_defaults() -> dict:
         "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
         "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
+        "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
+        "verify": parse_verify(os.environ.get("HARNESS_VERIFY")),
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
     }
 
@@ -122,6 +139,7 @@ class Settings:
     permission_mode: str
     claude_bin: str
     package_manager: str
+    stack: str
     verify_override: list[str] | None
     max_failure_chars: int
 

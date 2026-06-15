@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from .claude import build_prompt, invoke_claude
 from .commands import run_command
 from .config import Settings
-from .environment import default_verify, detect_package_manager
+from .environment import resolve_profile
 from .git import git_commit, is_git_repo
 from .reporter import Reporter
 from .state import State
@@ -23,14 +23,13 @@ def resolve_gates(settings: Settings) -> list[str]:
     """Base gates for the run (CLI/.env override beats auto-detection)."""
     if settings.verify_override:
         return settings.verify_override
-    pm = settings.package_manager
-    if pm == "auto":
-        pm = detect_package_manager(settings.project_dir)
-    return default_verify(pm)
+    profile = resolve_profile(settings.project_dir, settings.stack)
+    return profile.gates(settings.project_dir, settings.package_manager)
 
 
 def process_task(task: Task, verify_cmds: list[str], state: State,
-                 settings: Settings, reporter: Reporter) -> str:
+                 settings: Settings, reporter: Reporter,
+                 stack_name: str | None = None) -> str:
     reporter.task_header(task, verify_cmds)
 
     run_ts = _now()
@@ -46,7 +45,8 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
         claude_log = log_base / f"attempt-{attempt}.claude.log"
         t0 = time.monotonic()
         ok_claude, _ = invoke_claude(
-            build_prompt(task, verify_cmds, prev_failure, settings.max_failure_chars),
+            build_prompt(task, verify_cmds, prev_failure,
+                         settings.max_failure_chars, stack_name),
             settings.project_dir, settings.coding_model, settings.permission_mode,
             settings.claude_bin, claude_log,
         )
@@ -99,12 +99,13 @@ def run_tasks(tasks: list[Task], state: State, settings: Settings,
               reporter: Reporter) -> int:
     """Run every task in order; halt on the first failure. Returns an exit code."""
     base_gates = resolve_gates(settings)
+    stack_name = resolve_profile(settings.project_dir, settings.stack).name
     for task in tasks:
         if state.is_passed(task):
             reporter.task_skipped(task)
             continue
         gates = task.verify if task.verify is not None else base_gates
-        status = process_task(task, gates, state, settings, reporter)
+        status = process_task(task, gates, state, settings, reporter, stack_name)
         if status != "passed":
             state.save()
             reporter.summary()

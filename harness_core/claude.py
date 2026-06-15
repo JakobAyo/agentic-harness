@@ -11,24 +11,41 @@ from .tasks import Task
 
 
 def build_prompt(task: Task, verify_cmds: list[str], prev_failure: str | None,
-                 max_failure_chars: int = MAX_FAILURE_CHARS) -> str:
-    gates = "\n".join(f"  $ {c}" for c in verify_cmds) or "  (none)"
+                 max_failure_chars: int = MAX_FAILURE_CHARS,
+                 stack: str | None = None) -> str:
+    intro = ("You are an automated coding agent working inside an existing "
+             "software project.")
+    if stack and stack != "generic":
+        intro += f" The project's detected stack is: {stack}."
+    intro += (" You are implementing EXACTLY ONE task. Do not work ahead on "
+              "other tasks.")
+
+    if verify_cmds:
+        gates = "\n".join(f"  $ {c}" for c in verify_cmds)
+        verify_section = [
+            "## How your work will be verified",
+            "After you finish, the harness runs these commands from the "
+            "project root. They MUST all exit 0:",
+            gates,
+            "",
+            "Implement the task so that every acceptance criterion is met and "
+            "all verification commands pass.",
+        ]
+    else:
+        verify_section = [
+            "## How your work will be verified",
+            "No automated gates are configured for this task. Make sure every "
+            "acceptance criterion in the task is fully and correctly satisfied.",
+        ]
+
     parts = [
-        "You are an automated coding agent working inside an existing React "
-        "project. You are implementing EXACTLY ONE task. Do not work ahead on "
-        "other tasks.",
+        intro,
         "",
         f"## Task: {task.id} — {task.title}",
         "",
         task.body,
         "",
-        "## How your work will be verified",
-        "After you finish, the harness runs these commands from the project "
-        "root. They MUST all exit 0:",
-        gates,
-        "",
-        "Implement the task so that every acceptance criterion is met and all "
-        "verification commands pass.",
+        *verify_section,
         "",
         "## Rules",
         "- Follow the existing code style, structure, and conventions of the project.",

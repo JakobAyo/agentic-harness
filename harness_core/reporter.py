@@ -75,12 +75,13 @@ class Reporter:
 
     # ----- run-level --------------------------------------------------- #
 
-    def run_header(self, n_tasks: int, settings) -> None:
+    def run_header(self, n_tasks: int, settings, gate_source: str | None = None) -> None:
         self._run_start = time.monotonic()
         rows = [
             ("", f"{n_tasks} task(s)"),
             ("project", str(settings.project_dir)),
             ("model", settings.coding_model),
+            ("gates", gate_source or "auto"),
             ("attempts", f"up to {settings.max_attempts} per task"),
             ("state", str(settings.state_dir)),
         ]
@@ -115,6 +116,10 @@ class Reporter:
     def run_halted(self, task_id: str) -> None:
         self._w(self._c(f"\nRun halted at {task_id}.", "bold", "red")
                 + self._c(" Fix and re-run to resume.", "dim"))
+
+    def warn(self, text: str) -> None:
+        mark = self._glyph("⚠", "!")
+        self._w(self._c(f"{mark} warning: ", "bold", "yellow") + self._c(text, "yellow"))
 
     # ----- per-task ---------------------------------------------------- #
 
