@@ -31,9 +31,14 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--state-dir", default=defaults["state_dir"],
                     help="Where to store state + logs (default: <project-dir>/.harness).")
     ap.add_argument("--model", default=defaults["model"],
-                    help="Default model for the harness (HARNESS_MODEL).")
+                    help="Model for the acceptance-criteria review agent "
+                         "(HARNESS_MODEL; default Opus 4.8).")
     ap.add_argument("--coding-model", default=defaults["coding_model"],
                     help="Model used for the coding task (HARNESS_CODING_MODEL).")
+    ap.add_argument("--no-review", dest="review", action="store_false",
+                    default=defaults["review"],
+                    help="Disable the acceptance-criteria review agent "
+                         "(or set HARNESS_REVIEW=0). Tasks then pass on gates alone.")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
@@ -67,6 +72,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         logs_root=state_dir / "logs",
         model=args.model,
         coding_model=args.coding_model,
+        review_enabled=args.review,
         max_attempts=args.max_attempts,
         permission_mode=args.permission_mode,
         claude_bin=args.claude_bin,

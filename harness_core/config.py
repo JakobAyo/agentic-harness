@@ -18,9 +18,10 @@ from pathlib import Path
 # Built-in defaults
 # --------------------------------------------------------------------------- #
 
-DEFAULT_MODEL = "claude-opus-4-8"
+DEFAULT_MODEL = "claude-opus-4-8"  # used by the acceptance-criteria review agent
 DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
+DEFAULT_REVIEW = True  # run the acceptance-criteria review agent after gates pass
 DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_CLAUDE_BIN = "claude"
 DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
@@ -91,6 +92,13 @@ def env_int(key: str, default: int) -> int:
         return default
 
 
+def env_bool(key: str, default: bool) -> bool:
+    val = os.environ.get(key)
+    if val in (None, ""):
+        return default
+    return val.strip().lower() not in ("0", "false", "no", "off")
+
+
 def parse_verify(val) -> list | None:
     """Parse HARNESS_VERIFY into a list of commands (None if unset).
 
@@ -113,6 +121,7 @@ def env_defaults() -> dict:
         "state_dir": env_str("HARNESS_STATE_DIR", None),
         "model": env_str("HARNESS_MODEL", DEFAULT_MODEL),
         "coding_model": env_str("HARNESS_CODING_MODEL", DEFAULT_CODING_MODEL),
+        "review": env_bool("HARNESS_REVIEW", DEFAULT_REVIEW),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
         "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
         "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
@@ -135,6 +144,7 @@ class Settings:
     logs_root: Path
     model: str
     coding_model: str
+    review_enabled: bool
     max_attempts: int
     permission_mode: str
     claude_bin: str
@@ -146,3 +156,8 @@ class Settings:
     @property
     def state_path(self) -> Path:
         return self.state_dir / "state.json"
+
+    @property
+    def review_model(self) -> str:
+        """Model used by the acceptance-criteria review agent."""
+        return self.model

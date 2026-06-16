@@ -11,6 +11,7 @@ from .config import Settings
 from .environment import resolve_profile
 from .git import git_commit, is_git_repo
 from .reporter import Reporter
+from .review import review_acceptance
 from .state import State
 from .tasks import Task
 
@@ -64,9 +65,30 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                 failure_report = f"$ {cmd}\n(exit {code})\n\n{output}"
                 break
 
+        # Acceptance-criteria review: an independent agent only runs once the
+        # command gates are green, and its FAIL flows back like a gate failure.
+        review_ok: bool | None = None
+        if verify_ok and settings.review_enabled:
+            rlog = log_base / f"attempt-{attempt}.review.log"
+            reporter.review_start(settings.review_model)
+            t0 = time.monotonic()
+            review_ok, findings = review_acceptance(
+                task, settings.project_dir, settings.review_model,
+                settings.permission_mode, settings.claude_bin, rlog,
+                settings.max_failure_chars,
+            )
+            reporter.review_result(review_ok, time.monotonic() - t0, rlog)
+            if not review_ok:
+                verify_ok = False
+                failure_report = (
+                    "An independent reviewer judged the acceptance criteria "
+                    "NOT yet met. Its findings (address every unmet criterion):"
+                    "\n\n" + (findings or "")
+                )
+
         rec["attempts_log"].append({
             "attempt": attempt, "time": run_ts, "ok": verify_ok,
-            "failed_cmd": failed_cmd,
+            "failed_cmd": failed_cmd, "review_ok": review_ok,
             "claude_log": str(claude_log),
         })
 

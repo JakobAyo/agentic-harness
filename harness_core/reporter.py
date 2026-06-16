@@ -81,6 +81,7 @@ class Reporter:
             ("", f"{n_tasks} task(s)"),
             ("project", str(settings.project_dir)),
             ("model", settings.coding_model),
+            ("review", settings.review_model if settings.review_enabled else "off"),
             ("gates", gate_source or "auto"),
             ("attempts", f"up to {settings.max_attempts} per task"),
             ("state", str(settings.state_dir)),
@@ -165,6 +166,22 @@ class Reporter:
             arrow = self._glyph("→", "->")
             self._w(f"     {mark} {self._c(cmd, 'red')}  {dur} "
                     f"(exit {code}) {arrow} {log_path}")
+
+    def review_start(self, model: str) -> None:
+        mark = self._glyph("◆", "*")
+        self._w(self._c(f"     {mark} acceptance review", "magenta")
+                + self._c(f" · {model}", "dim"))
+
+    def review_result(self, met: bool, elapsed: float, log_path) -> None:
+        dur = self._c(f"({_fmt_dur(elapsed)})", "dim")
+        if met:
+            mark = self._c(self._glyph("✓", "ok"), "green")
+            self._w(f"     {mark} acceptance criteria met  {dur}")
+        else:
+            mark = self._c(self._glyph("✗", "X"), "red")
+            arrow = self._glyph("→", "->")
+            self._w(f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  "
+                    f"{dur} {arrow} {log_path}")
 
     def committed(self, sha: str | None) -> None:
         dot = self._glyph("●", "*")

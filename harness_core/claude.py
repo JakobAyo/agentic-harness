@@ -56,9 +56,10 @@ def build_prompt(task: Task, verify_cmds: list[str], prev_failure: str | None,
     if prev_failure:
         parts += [
             "",
-            "## Your previous attempt FAILED verification",
-            "Below is the failing command and its output. Diagnose the root "
-            "cause and fix it.",
+            "## Your previous attempt did NOT pass",
+            "Below is the feedback from the previous attempt -- either a failing "
+            "verification command with its output, or acceptance criteria that an "
+            "independent reviewer judged unmet. Diagnose the root cause and fix it.",
             "",
             "```",
             prev_failure[-max_failure_chars:],
