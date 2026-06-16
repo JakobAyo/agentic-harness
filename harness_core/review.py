@@ -24,7 +24,6 @@ def build_review_prompt(task: Task) -> str:
     parts = [
         "You are an automated code REVIEWER. A separate coding agent has just "
         "finished an attempt at the task below, and all automated verification "
-        "gates (lint / tests / build) ALREADY PASS. Your one and only job is to "
         "decide whether EVERY acceptance criterion in the task is fully and "
         "correctly satisfied by the current state of the code.",
         "",
