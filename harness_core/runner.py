@@ -99,6 +99,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                     settings.project_dir,
                     f"{task.id} {task.title}",
                     settings.claude_bin,
+                    log_base / f"attempt-{attempt}.commit.log",
                 )
                 reporter.committed(commit)
             else:
