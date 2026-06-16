@@ -4,8 +4,10 @@ An idempotent, agentic coding harness that drives **Claude Code (Sonnet 4.6)** i
 headless mode through a list of task specs. It is **stack-agnostic** — it works
 with a project in any language by auto-detecting the stack (or letting you name
 the gates). For each task it prompts the model to implement the change, runs your
-verification gates (lint → test → build), feeds failures back to the model and
-retries, and commits the result when the task passes.
+verification gates (lint → test → build), then has an **independent review agent
+(Opus 4.8)** check that every acceptance criterion is actually met. Any failure —
+a gate or the review — is fed back to the coder and retried; the result is
+committed only once both pass.
 
 The harness is stdlib-only — no `pip install`. `harness.py` is a thin entry point;
 the implementation lives in the `harness_core/` package, split one responsibility
@@ -22,6 +24,7 @@ harness-engineering/
 │   ├── environment.py                 #   stack-profile detection + default gates
 │   ├── commands.py                    #   shell execution with logging
 │   ├── claude.py                      #   prompt building + headless invocation
+│   ├── review.py                      #   acceptance-criteria review agent
 │   ├── git.py                         #   per-task commits
 │   ├── reporter.py                    #   color-aware wrapper for run output
 │   ├── runner.py                      #   the per-task feedback loop
@@ -79,8 +82,9 @@ root. Precedence, highest first:
 | `HARNESS_PROJECT_DIR` | `--project-dir` | `.` |
 | `HARNESS_SPECS` | `--specs` | (required) |
 | `HARNESS_STATE_DIR` | `--state-dir` | `<project-dir>/.harness` |
-| `HARNESS_MODEL` | `--model` | `claude-opus-4-8` |
+| `HARNESS_MODEL` | `--model` | `claude-opus-4-8` (review agent) |
 | `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` |
+| `HARNESS_REVIEW` | `--no-review` | `1` (on) |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` |
 | `HARNESS_STACK` | `--stack` | `auto` |
 | `HARNESS_VERIFY` | `--verify` | (auto from stack) |
@@ -126,11 +130,18 @@ For each task, up to `--max-attempts` (default **5**) times:
 
 1. Prompt Sonnet 4.6 to implement the task.
 2. Run the gates in order, stopping at the first failure.
-3. If a gate fails, the failing command + its output are fed back into the next
-   attempt's prompt.
-4. If all gates pass → **commit** (one commit per task) and move on.
-5. If still failing after the last attempt → **halt the run** so a human can look
+3. If all gates pass, an **independent review agent (Opus 4.8)** reads the task's
+   acceptance criteria and the coder's uncommitted changes and votes PASS/FAIL on
+   whether every criterion is genuinely met.
+4. If a gate fails *or* the review returns FAIL, the failing command output (or
+   the reviewer's findings) is fed back into the next attempt's prompt.
+5. If all gates pass **and** the review passes → **commit** (one commit per task)
+   and move on.
+6. If still failing after the last attempt → **halt the run** so a human can look
    at the logs. Later tasks do not run.
+
+The review agent is read-only — it inspects and judges, it never edits. Disable
+it with `--no-review` / `HARNESS_REVIEW=0` to fall back to gates-only passing.
 
 ## Verification gates
 
@@ -188,6 +199,7 @@ Everything a human needs to review a run is under `.harness/logs/<task-id>/<run>
 
 - `attempt-N.claude.log` — the prompt sent to the model and its raw output.
 - `attempt-N.verify-M.log` — each gate command's full output and exit code.
+- `attempt-N.review.log` — the review agent's prompt, findings, and verdict.
 
 A per-task `attempts_log` summary is also kept in `state.json`.
 
@@ -198,8 +210,9 @@ A per-task `attempts_log` summary is also kept in `state.json`.
 | `--specs` | (required) | Task file or directory. |
 | `--project-dir` | `.` | Root of the project the agent edits (any stack). |
 | `--state-dir` | `<project-dir>/.harness` | Where state + logs are written. |
-| `--model` | `claude-opus-4-8` | Default model for the harness. |
+| `--model` | `claude-opus-4-8` | Model for the acceptance-criteria review agent. |
 | `--coding-model` | `claude-sonnet-4-6` | Model used for the coding task. |
+| `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
 | `--max-attempts` | `5` | Retries per task before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--permission-mode` | `acceptEdits` | Passed to `claude` (auto-accepts file edits). |

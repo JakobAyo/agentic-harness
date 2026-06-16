@@ -20,7 +20,7 @@ into several ordered tasks.
 
 1. **Read the template first.** Open `tasks/TEMPLATE.md` and treat its structure
    as canonical (frontmatter keys + Goal / Context / Acceptance Criteria / Out of
-   Scope). Look at `tasks/001-example-dark-mode-toggle.md` for a filled example.
+   Scope).
 
 2. **Understand the target project.** Tasks describe changes to the *target
    project* the harness edits (the `--project-dir`), in whatever language/stack
@@ -91,9 +91,11 @@ concrete and self-contained.
 - **## Context** (optional — delete the heading if unused) — files, modules,
   patterns, and existing test conventions the implementer should know.
 - **## Acceptance Criteria** (required) — a `- [ ]` checklist of observable,
-  verifiable behaviours. Always include a final item asserting the gates pass,
-  e.g. `- [ ] All verification gates (lint, test, build) exit 0`. At least one
-  criterion should require a test covering the new behaviour.
+  verifiable behaviours. At least one criterion should require a test covering
+  the new behaviour. Do **not** add a "gates pass" item: the harness enforces the
+  gates itself (they have their own retry loop and a task only proceeds once they
+  exit 0), and an independent review agent checks these criteria — so they should
+  describe the task's *behaviour*, not restate the gates.
 - **## Out of Scope** (optional — delete if unused) — explicitly excluded work,
   to keep the agent from wandering.
 

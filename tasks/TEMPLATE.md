@@ -28,13 +28,13 @@ relevant parts of the codebase so the agent doesn't have to guess.
 
 ## Acceptance Criteria
 
-Make these observable and verifiable. The agent is told these must all hold,
-and the `verify` commands above are run to check the computational ones.
+Make these observable and verifiable. The harness runs the `verify` gates itself
+(a task only passes once they exit 0), and a separate review agent checks every
+criterion below is met — so describe the task's behaviour here, not the gates.
 
 - [ ] Observable behaviour 1
 - [ ] Observable behaviour 2
 - [ ] A test covers the new behaviour
-- [ ] All verification gates (lint, test, build) exit 0
 
 ## Out of Scope
 
