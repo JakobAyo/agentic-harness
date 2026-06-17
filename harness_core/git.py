@@ -24,6 +24,7 @@ def git_commit(project_dir: Path, message: str,
     logs every other agent call so the Reporter stays the only thing the
     terminal sees.
     """
+    before = _head(project_dir)
     prompt = f"@git-committer commit the current changes ({message})"
     proc = subprocess.run(
         [claude_bin, "-p", prompt, "--permission-mode", "bypassPermissions"],
@@ -37,6 +38,16 @@ def git_commit(project_dir: Path, message: str,
             f"=== STDERR ===\n{proc.stderr or ''}\n\n[exit code: {proc.returncode}]\n",
             encoding="utf-8",
         )
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(project_dir),
-                         capture_output=True, text=True).stdout.strip()
-    return sha or None
+    # Only report a SHA if HEAD actually advanced: the agent may make no commit
+    # (nothing staged, or it errored), and the unchanged HEAD must not be
+    # mistaken for this task's commit.
+    after = _head(project_dir)
+    return after if after and after != before else None
+
+
+def _head(project_dir: Path) -> str:
+    """Current HEAD SHA, or '' if there is none (e.g. an empty repo)."""
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(project_dir),
+        capture_output=True, text=True,
+    ).stdout.strip()
