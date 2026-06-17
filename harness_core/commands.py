@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
+
+from ._subprocess import run_capped
+from .config import DEFAULT_GATE_TIMEOUT
 
 
 def _verify_env() -> dict:
@@ -15,16 +17,17 @@ def _verify_env() -> dict:
     return env
 
 
-def run_command(cmd: str, cwd: Path, log_path: Path) -> tuple[int, str]:
-    """Run a shell command, tee output to a log file, return (exit_code, output)."""
+def run_command(cmd: str, cwd: Path, log_path: Path,
+                timeout: int = DEFAULT_GATE_TIMEOUT) -> tuple[int, str]:
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        cmd, cwd=str(cwd), env=_verify_env(), shell=True,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    returncode, output, _, timed_out = run_capped(
+        cmd, cwd=cwd, timeout=timeout, env=_verify_env(), shell=True,
+        combine_stderr=True,
     )
-    output = proc.stdout or ""
+    if timed_out:
+        output += f"\n[HARNESS: gate killed after {timeout}s]"
     log_path.write_text(
-        f"$ {cmd}\n(cwd: {cwd})\n\n{output}\n\n[exit code: {proc.returncode}]\n",
+        f"$ {cmd}\n(cwd: {cwd})\n\n{output}\n\n[exit code: {returncode}]\n",
         encoding="utf-8",
     )
-    return proc.returncode, output
+    return returncode, output

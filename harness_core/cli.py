@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import Settings, env_defaults, load_dotenv
 from .environment import known_stacks, resolve_profile
+from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
 from .state import State
@@ -43,6 +44,16 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
                          "(HARNESS_MAX_FAILURE_CHARS).")
+    ap.add_argument("--agent-timeout", type=int, default=defaults["agent_timeout"],
+                    help="Hard cap (seconds) per claude agent call; a wedged agent is "
+                         "killed (HARNESS_AGENT_TIMEOUT).")
+    ap.add_argument("--gate-timeout", type=int, default=defaults["gate_timeout"],
+                    help="Hard cap (seconds) per verification gate; a hung gate is "
+                         "killed (HARNESS_GATE_TIMEOUT).")
+    ap.add_argument("--allow-dirty", action="store_true",
+                    help="Run even if the project's git tree has uncommitted changes "
+                         "(otherwise the harness refuses, since the first task's commit "
+                         "would sweep them up).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode (HARNESS_PERMISSION_MODE).")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
@@ -80,6 +91,8 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         stack=args.stack,
         verify_override=args.verify,
         max_failure_chars=args.max_failure_chars,
+        agent_timeout=args.agent_timeout,
+        gate_timeout=args.gate_timeout,
     )
 
 
@@ -146,6 +159,13 @@ def main() -> int:
     if args.dry_run:
         cmd_dry_run(tasks, state, settings, reporter)
         return 0
+
+    if (not args.allow_dirty and is_git_repo(settings.project_dir)
+            and not working_tree_clean(settings.project_dir)):
+        print("error: project git tree has uncommitted changes; the first task's "
+              "commit would sweep them up. Commit/stash them, or pass --allow-dirty.",
+              file=sys.stderr)
+        return 2
 
     # Preflight: the claude binary must be runnable.
     if subprocess.run([settings.claude_bin, "--version"],

@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .claude import invoke_claude
-from .config import MAX_FAILURE_CHARS
+from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .tasks import Task
 
 VERDICT_PREFIX = "VERDICT:"
@@ -88,7 +88,8 @@ def parse_verdict(text: str) -> bool | None:
 
 def review_acceptance(task: Task, project_dir: Path, model: str,
                       permission_mode: str, claude_bin: str, log_path: Path,
-                      max_chars: int = MAX_FAILURE_CHARS) -> tuple[bool, str | None]:
+                      max_chars: int = MAX_FAILURE_CHARS,
+                      timeout: int = DEFAULT_AGENT_TIMEOUT) -> tuple[bool, str | None]:
     """Run the reviewer. Returns (met, feedback).
 
     (True, None) when every acceptance criterion is met. Otherwise (False,
@@ -99,7 +100,7 @@ def review_acceptance(task: Task, project_dir: Path, model: str,
     """
     ok, result_text = invoke_claude(
         build_review_prompt(task), project_dir, model, permission_mode,
-        claude_bin, log_path,
+        claude_bin, log_path, timeout,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:
