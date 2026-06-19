@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .claude import invoke_claude
-from .config import MAX_FAILURE_CHARS
+from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .tasks import Task
 
 VERDICT_PREFIX = "VERDICT:"
@@ -24,8 +24,9 @@ def build_review_prompt(task: Task) -> str:
     parts = [
         "You are an automated code REVIEWER. A separate coding agent has just "
         "finished an attempt at the task below, and all automated verification "
-        "decide whether EVERY acceptance criterion in the task is fully and "
-        "correctly satisfied by the current state of the code.",
+        "gates (lint/test/build) have already passed. Your job is to decide "
+        "whether EVERY acceptance criterion in the task is fully and correctly "
+        "satisfied by the current state of the code.",
         "",
         f"## Task: {task.id} — {task.title}",
         "",
@@ -40,6 +41,15 @@ def build_review_prompt(task: Task) -> str:
         "new requirements, and do not demand anything listed as out of scope.",
         "- Be strict but fair: treat a criterion as met only when you can point "
         "to concrete evidence in the code or tests.",
+        "- Tests must genuinely exercise the behaviour. Treat a criterion as "
+        "UNMET if its test is tautological (e.g. asserts a constant), mocks "
+        "away the very thing under test, asserts on a hardcoded value "
+        "engineered to match, or is skipped/xfail'd. Gates passing does NOT "
+        "prove a test is meaningful.",
+        "- Watch for shortcuts that pass verification without solving the task: "
+        "weakened assertions, narrowed scope, deleted or disabled tests, or "
+        "loosened lint/type configs. Any of these is a FAIL even if all gates "
+        "are green.",
         "",
         "## Rules",
         "- You are READ-ONLY. Do NOT modify, create, or delete any files, and do "
@@ -78,7 +88,8 @@ def parse_verdict(text: str) -> bool | None:
 
 def review_acceptance(task: Task, project_dir: Path, model: str,
                       permission_mode: str, claude_bin: str, log_path: Path,
-                      max_chars: int = MAX_FAILURE_CHARS) -> tuple[bool, str | None]:
+                      max_chars: int = MAX_FAILURE_CHARS,
+                      timeout: int = DEFAULT_AGENT_TIMEOUT) -> tuple[bool, str | None]:
     """Run the reviewer. Returns (met, feedback).
 
     (True, None) when every acceptance criterion is met. Otherwise (False,
@@ -89,7 +100,7 @@ def review_acceptance(task: Task, project_dir: Path, model: str,
     """
     ok, result_text = invoke_claude(
         build_review_prompt(task), project_dir, model, permission_mode,
-        claude_bin, log_path,
+        claude_bin, log_path, timeout,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:

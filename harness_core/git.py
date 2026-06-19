@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from ._subprocess import run_capped
+from .config import DEFAULT_AGENT_TIMEOUT
 
 def is_git_repo(project_dir: Path) -> bool:
     r = subprocess.run(
@@ -14,29 +16,49 @@ def is_git_repo(project_dir: Path) -> bool:
     return r.returncode == 0 and r.stdout.strip() == "true"
 
 
+def working_tree_clean(project_dir: Path) -> bool:
+    r = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=str(project_dir), capture_output=True, text=True,
+    )
+    return r.returncode == 0 and not r.stdout.strip()
+
+
 def git_commit(project_dir: Path, message: str,
                claude_bin: str = "claude",
-               log_path: Path | None = None) -> str | None:
-    """Hand the staging + commit off to the git-committer agent.
+               log_path: Path | None = None,
+               timeout: int = DEFAULT_AGENT_TIMEOUT) -> str | None:
+    """Hand staging + commit to the git-committer agent.
 
-    The agent's output is captured (not streamed to the terminal) and, when
-    ``log_path`` is given, written there -- mirroring how ``invoke_claude``
-    logs every other agent call so the Reporter stays the only thing the
-    terminal sees.
+    The agent's output is captured (not streamed) and, when ``log_path`` is
+    given, written there -- mirroring ``invoke_claude`` so the Reporter stays
+    the only thing the terminal sees.
     """
+    before = _head(project_dir)
     prompt = f'"@git-committer (agent)" commit the current changes ({message})'
-    proc = subprocess.run(
-        [claude_bin, "-p", prompt, "--permission-mode", "bypassPermissions"],
-        cwd=str(project_dir),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    returncode, out, err, timed_out = run_capped(
+        [claude_bin, "-p", prompt, "--permission-mode", "acceptEdits"],
+        cwd=project_dir, timeout=timeout,
     )
+    if timed_out:
+        err += f"\n[HARNESS: commit agent killed after {timeout}s]"
     if log_path is not None:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(
-            f"=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{proc.stdout or ''}\n\n"
-            f"=== STDERR ===\n{proc.stderr or ''}\n\n[exit code: {proc.returncode}]\n",
+            f"=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{out}\n\n"
+            f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",
             encoding="utf-8",
         )
-    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(project_dir),
-                         capture_output=True, text=True).stdout.strip()
-    return sha or None
+    # Only report a SHA if HEAD actually advanced: the agent may make no commit
+    # (nothing staged, or it errored), and the unchanged HEAD must not be
+    # mistaken for this task's commit.
+    after = _head(project_dir)
+    return after if after and after != before else None
+
+
+def _head(project_dir: Path) -> str:
+    """Current HEAD SHA, or '' if there is none (e.g. an empty repo)."""
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(project_dir),
+        capture_output=True, text=True,
+    ).stdout.strip()

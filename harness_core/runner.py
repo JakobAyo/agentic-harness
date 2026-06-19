@@ -49,7 +49,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             build_prompt(task, prev_failure,
                          settings.max_failure_chars, stack_name),
             settings.project_dir, settings.coding_model, settings.permission_mode,
-            settings.claude_bin, claude_log,
+            settings.claude_bin, claude_log, settings.agent_timeout,
         )
         reporter.model_done(ok_claude, time.monotonic() - t0, claude_log)
 
@@ -57,7 +57,8 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
         for idx, cmd in enumerate(verify_cmds):
             vlog = log_base / f"attempt-{attempt}.verify-{idx}.log"
             t0 = time.monotonic()
-            code, output = run_command(cmd, settings.project_dir, vlog)
+            code, output = run_command(cmd, settings.project_dir, vlog,
+                                       settings.gate_timeout)
             reporter.verify_result(cmd, code == 0, code,
                                    time.monotonic() - t0, vlog)
             if code != 0:
@@ -75,7 +76,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             review_ok, findings = review_acceptance(
                 task, settings.project_dir, settings.review_model,
                 settings.permission_mode, settings.claude_bin, rlog,
-                settings.max_failure_chars,
+                settings.max_failure_chars, settings.agent_timeout,
             )
             reporter.review_result(review_ok, time.monotonic() - t0, rlog)
             if not review_ok:
@@ -100,6 +101,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                     f"{task.id} {task.title}",
                     settings.claude_bin,
                     log_base / f"attempt-{attempt}.commit.log",
+                    settings.agent_timeout,
                 )
                 reporter.committed(commit)
             else:

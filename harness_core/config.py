@@ -29,6 +29,8 @@ DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
 DEFAULT_PROJECT_DIR = "."
 STATE_VERSION = 1
 MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
+DEFAULT_AGENT_TIMEOUT = 1800  # seconds per claude agent call (coder/review/commit)
+DEFAULT_GATE_TIMEOUT = 900    # seconds per verification gate command
 
 # Repo root = the directory that contains this package. The committed
 # .env / .env.example live here.
@@ -129,6 +131,12 @@ def env_defaults() -> dict:
         "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
         "verify": parse_verify(os.environ.get("HARNESS_VERIFY")),
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
+        "agent_timeout": env_int("HARNESS_AGENT_TIMEOUT", DEFAULT_AGENT_TIMEOUT),
+        "gate_timeout": env_int("HARNESS_GATE_TIMEOUT", DEFAULT_GATE_TIMEOUT),
+        # Telegram mirror: only active when both creds are present (see cli).
+        "telegram": env_bool("HARNESS_TELEGRAM", True),
+        "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
+        "telegram_chat_id": env_str("HARNESS_TELEGRAM_CHAT_ID", None),
     }
 
 
@@ -152,6 +160,8 @@ class Settings:
     stack: str
     verify_override: list[str] | None
     max_failure_chars: int
+    agent_timeout: int
+    gate_timeout: int
 
     @property
     def state_path(self) -> Path:

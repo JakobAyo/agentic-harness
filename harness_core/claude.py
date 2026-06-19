@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
-from .config import MAX_FAILURE_CHARS
+from ._subprocess import run_capped
+from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .tasks import Task
 
 
@@ -50,7 +50,8 @@ def build_prompt(task: Task, prev_failure: str | None,
 
 def invoke_claude(prompt: str, project_dir: Path, model: str,
                   permission_mode: str, claude_bin: str,
-                  log_path: Path) -> tuple[bool, str]:
+                  log_path: Path,
+                  timeout: int = DEFAULT_AGENT_TIMEOUT) -> tuple[bool, str]:
     """Run `claude -p` headless. Returns (ok, result_text)."""
     cmd = [
         claude_bin, "-p", prompt,
@@ -58,23 +59,24 @@ def invoke_claude(prompt: str, project_dir: Path, model: str,
         "--permission-mode", permission_mode,
         "--output-format", "json",
     ]
-    proc = subprocess.run(
-        cmd, cwd=str(project_dir),
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    raw, err = proc.stdout or "", proc.stderr or ""
-    result_text, is_error = raw, proc.returncode != 0
-    try:
-        data = json.loads(raw)
-        result_text = data.get("result", raw)
-        is_error = bool(data.get("is_error", is_error))
-    except (json.JSONDecodeError, AttributeError):
-        pass
+    returncode, raw, err, timed_out = run_capped(cmd, cwd=project_dir, timeout=timeout)
+
+    result_text, is_error = raw, returncode != 0
+    if timed_out:
+        err += f"\n[HARNESS: agent killed after {timeout}s]"
+        result_text = f"agent exceeded the {timeout}s time limit and was killed"
+    else:
+        try:
+            data = json.loads(raw)
+            result_text = data.get("result", raw)
+            is_error = bool(data.get("is_error", is_error))
+        except (json.JSONDecodeError, AttributeError):
+            pass
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(
         f"=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{raw}\n\n"
-        f"=== STDERR ===\n{err}\n\n[exit code: {proc.returncode}]\n",
+        f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",
         encoding="utf-8",
     )
     return (not is_error), result_text
