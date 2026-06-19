@@ -133,6 +133,10 @@ def env_defaults() -> dict:
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
         "agent_timeout": env_int("HARNESS_AGENT_TIMEOUT", DEFAULT_AGENT_TIMEOUT),
         "gate_timeout": env_int("HARNESS_GATE_TIMEOUT", DEFAULT_GATE_TIMEOUT),
+        # Telegram mirror: only active when both creds are present (see cli).
+        "telegram": env_bool("HARNESS_TELEGRAM", True),
+        "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
+        "telegram_chat_id": env_str("HARNESS_TELEGRAM_CHAT_ID", None),
     }
 
 

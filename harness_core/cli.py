@@ -14,6 +14,7 @@ from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
 from .state import State
 from .tasks import Task, load_tasks
+from .telegram import TeeStream, TelegramNotifier
 
 
 def build_parser(defaults: dict) -> argparse.ArgumentParser:
@@ -66,6 +67,16 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--verify", action="append", default=None,
                     help="Override default gates globally (repeatable; or set "
                          "HARNESS_VERIFY, ';;'-separated).")
+    ap.add_argument("--telegram", dest="telegram", action="store_true",
+                    default=defaults["telegram"],
+                    help="Mirror terminal output to a Telegram chat (default on when "
+                         "HARNESS_TELEGRAM_TOKEN + HARNESS_TELEGRAM_CHAT_ID are set).")
+    ap.add_argument("--no-telegram", dest="telegram", action="store_false",
+                    help="Disable the Telegram mirror even if creds are configured.")
+    ap.add_argument("--telegram-token", default=defaults["telegram_token"],
+                    help="Telegram bot token (HARNESS_TELEGRAM_TOKEN).")
+    ap.add_argument("--telegram-chat-id", default=defaults["telegram_chat_id"],
+                    help="Telegram chat id to send to (HARNESS_TELEGRAM_CHAT_ID).")
     ap.add_argument("--list", action="store_true", help="List tasks + state and exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Show what would run (no model calls) and exit.")
@@ -138,40 +149,54 @@ def main() -> int:
         return 2
 
     state = State.load(settings.state_path)
-    reporter = Reporter()
 
-    if args.list:
-        cmd_list(tasks, state, reporter)
-        return 0
+    # Optional Telegram mirror: tee Reporter output to a chat for unattended
+    # runs. Active only when enabled AND both creds are present; --list never
+    # mirrors. Sending is best-effort and never blocks the run.
+    notifier = None
+    stream = None
+    if (args.telegram and args.telegram_token and args.telegram_chat_id
+            and not args.list):
+        notifier = TelegramNotifier(args.telegram_token, args.telegram_chat_id)
+        stream = TeeStream(sys.stdout, notifier)
+    reporter = Reporter(stream=stream)
 
-    stack_name = resolve_profile(settings.project_dir, settings.stack).name
-    gate_source = ("--verify/HARNESS_VERIFY" if settings.verify_override
-                   else f"{stack_name} stack")
-    reporter.run_header(len(tasks), settings, gate_source)
+    try:
+        if args.list:
+            cmd_list(tasks, state, reporter)
+            return 0
 
-    # Warn if tasks relying on default gates would run with none configured.
-    if not settings.verify_override and not resolve_gates(settings):
-        reporter.warn(
-            f"no default gates for this project (stack: {stack_name}). Tasks "
-            "without their own `verify:` will run with NO checks -- set "
-            "HARNESS_VERIFY or add per-task verify:.")
+        stack_name = resolve_profile(settings.project_dir, settings.stack).name
+        gate_source = ("--verify/HARNESS_VERIFY" if settings.verify_override
+                       else f"{stack_name} stack")
+        reporter.run_header(len(tasks), settings, gate_source)
 
-    if args.dry_run:
-        cmd_dry_run(tasks, state, settings, reporter)
-        return 0
+        # Warn if tasks relying on default gates would run with none configured.
+        if not settings.verify_override and not resolve_gates(settings):
+            reporter.warn(
+                f"no default gates for this project (stack: {stack_name}). Tasks "
+                "without their own `verify:` will run with NO checks -- set "
+                "HARNESS_VERIFY or add per-task verify:.")
 
-    if (not args.allow_dirty and is_git_repo(settings.project_dir)
-            and not working_tree_clean(settings.project_dir)):
-        print("error: project git tree has uncommitted changes; the first task's "
-              "commit would sweep them up. Commit/stash them, or pass --allow-dirty.",
-              file=sys.stderr)
-        return 2
+        if args.dry_run:
+            cmd_dry_run(tasks, state, settings, reporter)
+            return 0
 
-    # Preflight: the claude binary must be runnable.
-    if subprocess.run([settings.claude_bin, "--version"],
-                      capture_output=True, text=True).returncode != 0:
-        print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
-              "Claude Code or pass --claude-bin.", file=sys.stderr)
-        return 2
+        if (not args.allow_dirty and is_git_repo(settings.project_dir)
+                and not working_tree_clean(settings.project_dir)):
+            print("error: project git tree has uncommitted changes; the first task's "
+                  "commit would sweep them up. Commit/stash them, or pass --allow-dirty.",
+                  file=sys.stderr)
+            return 2
 
-    return run_tasks(tasks, state, settings, reporter)
+        # Preflight: the claude binary must be runnable.
+        if subprocess.run([settings.claude_bin, "--version"],
+                          capture_output=True, text=True).returncode != 0:
+            print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
+                  "Claude Code or pass --claude-bin.", file=sys.stderr)
+            return 2
+
+        return run_tasks(tasks, state, settings, reporter)
+    finally:
+        if notifier:
+            notifier.close()  # flush the tail of the run to Telegram

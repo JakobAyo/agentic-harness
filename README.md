@@ -31,7 +31,6 @@ harness-engineering/
 │   └── cli.py                         #   argument parsing + wiring
 ├── tasks/
 │   ├── TEMPLATE.md                    # copy this to author new tasks
-│   └── 001-example-dark-mode-toggle.md
 ├── .env.example                       # copy to .env to set defaults
 └── README.md
 ```
@@ -219,4 +218,28 @@ A per-task `attempts_log` summary is also kept in `state.json`.
 | `--stack` | `auto` | Force a stack profile (`node`/`python`/`rust`/`go`/…) or auto-detect. |
 | `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |
 | `--verify` | (auto) | Override default gates globally (repeatable). |
+| `--telegram` / `--no-telegram` | on when creds set | Mirror terminal output to Telegram. |
 | `--dry-run` / `--list` | — | Inspect the plan / state without running. |
+
+## Watch a run from your phone (Telegram)
+
+For long unattended runs, the harness can mirror everything it prints to a
+Telegram chat. It taps the single stream all output funnels through, so what you
+see in the chat matches the terminal (colors stripped, wrapped in monospace).
+
+1. Message [@BotFather](https://t.me/BotFather) → `/newbot`, copy the token.
+2. Send your new bot any message, then open
+   `https://api.telegram.org/bot<TOKEN>/getUpdates` and read
+   `result[].message.chat.id`.
+3. Set both in `.env`:
+
+   ```
+   HARNESS_TELEGRAM_TOKEN=123456:ABC-DEF...
+   HARNESS_TELEGRAM_CHAT_ID=987654321
+   ```
+
+The mirror activates only when **both** values are present. Output is batched and
+flushed when the buffer fills, after a few seconds of silence, or at run end, so
+the "attempt started" line still arrives during a long agent call. Sending is
+best-effort: a bad token or network blip prints one warning and the run carries
+on. Disable per run with `--no-telegram` (or `HARNESS_TELEGRAM=0`).
