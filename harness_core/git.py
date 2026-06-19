@@ -24,7 +24,7 @@ def git_commit(project_dir: Path, message: str,
     logs every other agent call so the Reporter stays the only thing the
     terminal sees.
     """
-    prompt = f"@git-committer commit the current changes ({message})"
+    prompt = f'"@git-committer (agent)" commit the current changes ({message})'
     proc = subprocess.run(
         [claude_bin, "-p", prompt, "--permission-mode", "bypassPermissions"],
         cwd=str(project_dir),
