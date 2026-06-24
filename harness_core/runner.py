@@ -46,7 +46,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
         claude_log = log_base / f"attempt-{attempt}.claude.log"
         t0 = time.monotonic()
         ok_claude, _ = invoke_claude(
-            build_prompt(task, verify_cmds, prev_failure,
+            build_prompt(task, prev_failure,
                          settings.max_failure_chars, stack_name),
             settings.project_dir, settings.coding_model, settings.permission_mode,
             settings.claude_bin, claude_log, settings.agent_timeout,

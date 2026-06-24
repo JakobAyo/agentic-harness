@@ -8,7 +8,6 @@ from pathlib import Path
 from ._subprocess import run_capped
 from .config import DEFAULT_AGENT_TIMEOUT
 
-
 def is_git_repo(project_dir: Path) -> bool:
     r = subprocess.run(
         ["git", "rev-parse", "--is-inside-work-tree"],
@@ -36,7 +35,7 @@ def git_commit(project_dir: Path, message: str,
     the only thing the terminal sees.
     """
     before = _head(project_dir)
-    prompt = f"@git-committer commit the current changes ({message})"
+    prompt = f'"@git-committer (agent)" commit the current changes ({message})'
     returncode, out, err, timed_out = run_capped(
         [claude_bin, "-p", prompt, "--permission-mode", "acceptEdits"],
         cwd=project_dir, timeout=timeout,
