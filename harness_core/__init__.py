@@ -17,6 +17,9 @@ is run with Sonnet 4.6. For each task it:
 
 Stdlib only -- no pip install required.
 
+`__version__` is the single source of truth for the version; the git release
+tag (vX.Y.Z) must match it.
+
 The implementation is split by responsibility:
   config       -- defaults, .env loading, resolved Settings
   frontmatter  -- minimal YAML-frontmatter parser
@@ -30,3 +33,5 @@ The implementation is split by responsibility:
   runner       -- the per-task feedback loop
   cli          -- argument parsing + wiring (entrypoint: main)
 """
+
+__version__ = "0.1.4"
