@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import __version__
 from .config import Settings, env_defaults, load_dotenv
 from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
@@ -25,6 +26,8 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
         description="Stack-agnostic agentic coding harness (default Opus 4.8; codes with "
                     "Sonnet 4.6). Auto-detects the project's stack for default gates; "
                     "defaults can be set in a .env file and CLI flags override them.")
+    ap.add_argument("--version", action="version",
+                    version=f"%(prog)s {__version__}")
     ap.add_argument("--specs", default=defaults["specs"],
                     help="Path to a task .md file or a directory of task .md files "
                          "(or set HARNESS_SPECS).")

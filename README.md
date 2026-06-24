@@ -41,6 +41,7 @@ responsibility per module.
 - [Logs and state](#logs-and-state)
 - [Telegram mirror](#telegram-mirror)
 - [Project layout](#project-layout)
+- [License](#license)
 
 ---
 
@@ -207,6 +208,10 @@ closes the run:
 ## Quick start
 
 ```bash
+# 0. Clone the repo (it runs in place — no install step).
+git clone https://github.com/JakobAyo/agentic-harness.git
+cd agentic-harness
+
 # 1. List tasks and their current state (no model calls).
 python3 harness.py --specs ./tasks --project-dir /path/to/project --list
 
@@ -474,5 +479,12 @@ harness-engineering/
 │   └── test_telegram.py               # stdlib unittest tests
 ├── docs/screenshots/                  # images used in this README
 ├── .env.example                       # copy to .env to set defaults
+├── CHANGELOG.md                       # release history
+├── LICENSE                            # MIT
 └── README.md
 ```
+
+## License
+
+Released under the [MIT License](LICENSE) — free to use, modify, and
+distribute, including commercially, as long as the copyright notice is kept.
