@@ -5,11 +5,15 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from harness_core import runner
+from harness_core.config import Settings
+from harness_core.state import State
+from harness_core.tasks import Task
 
 
 class _RecordingReporter:
@@ -64,6 +68,74 @@ class RunGatesTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNone(report)
         self.assertEqual(failed, [])
+
+
+class ReviewGatingByTaskTypeTests(unittest.TestCase):
+    """The reviewer runs only when both the global switch and the task's
+    resolved review weight (see harness_core.tasks.review_required) allow it.
+    """
+
+    def _make_settings(self, review_enabled: bool, state_dir: Path) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=Path("/tmp/project"),
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=review_enabled,
+            review_panel=1,
+            max_attempts=1,
+            permission_mode="acceptEdits",
+            review_permission_mode="plan",
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _run_process_task(self, task_type: str | None, review_enabled: bool):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            task = Task(
+                id="T-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "T-1.md", content_hash="hash", type=task_type,
+            )
+            settings = self._make_settings(review_enabled, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False), \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, "")) as review_mock:
+                status = runner.process_task(task, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            return review_mock
+
+    def test_chore_skips_review_when_globally_enabled(self):
+        review_mock = self._run_process_task("chore", review_enabled=True)
+        review_mock.assert_not_called()
+
+    def test_feat_fix_debug_run_review_when_globally_enabled(self):
+        for task_type in ("feat", "fix", "debug"):
+            review_mock = self._run_process_task(task_type, review_enabled=True)
+            review_mock.assert_called_once()
+
+    def test_absent_type_runs_review_when_globally_enabled(self):
+        review_mock = self._run_process_task(None, review_enabled=True)
+        review_mock.assert_called_once()
+
+    def test_global_switch_off_overrides_task_type(self):
+        for task_type in ("feat", "fix", "debug", "chore", None):
+            review_mock = self._run_process_task(task_type, review_enabled=False)
+            review_mock.assert_not_called()
 
 
 if __name__ == "__main__":

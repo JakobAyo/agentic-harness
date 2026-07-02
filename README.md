@@ -252,19 +252,19 @@ verify:                 # optional — omit to use the auto-detected stack gates
   - python3 -m unittest tests.test_slugify -v
 ---
 
-## Goal
+## Goal (functional)
 One or two sentences: what to build and why (the observable outcome).
 
-## Context
-Files/patterns the implementer should know about. (Optional.)
-
-## Acceptance Criteria
+## Acceptance Criteria (functional)
 - [ ] Observable behaviour 1
 - [ ] Observable behaviour 2
 - [ ] A test covers the new behaviour
 
 ## Out of Scope
 Anything explicitly NOT part of this task. (Optional.)
+
+## Implementation Notes (technical — advisory)
+Files/patterns the implementer should know about. (Optional.)
 ```
 
 - **`id`** — stable identifier used for state tracking. Keep it unique and don't
@@ -272,9 +272,10 @@ Anything explicitly NOT part of this task. (Optional.)
 - **`title`** — short imperative title; also used in the commit message.
 - **`verify`** — per-task gate override. Omit it to use the harness defaults.
   Every listed command must exit `0` for the task to pass.
-- The Markdown body (Goal / Context / Acceptance Criteria / Out of Scope) is sent
-  to the model verbatim as the task description. The reviewer judges **only**
-  against the Acceptance Criteria, so make them observable and verifiable.
+- The Markdown body (Goal / Acceptance Criteria / Out of Scope / Implementation
+  Notes) is sent to the model verbatim as the task description. The reviewer
+  judges **only** the functional sections (Goal / Acceptance Criteria);
+  Implementation Notes is advisory context, not an extra requirement.
 
 Files named `TEMPLATE.md` and any starting with `_` or `.` are ignored. Duplicate
 task `id`s are an error.

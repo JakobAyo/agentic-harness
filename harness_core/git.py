@@ -24,7 +24,7 @@ def working_tree_clean(project_dir: Path) -> bool:
     return r.returncode == 0 and not r.stdout.strip()
 
 
-def git_commit(project_dir: Path, message: str,
+def git_commit(project_dir: Path, message: str, spec_id: str,
                claude_bin: str = "claude",
                log_path: Path | None = None,
                timeout: int = DEFAULT_AGENT_TIMEOUT) -> str | None:
@@ -32,10 +32,15 @@ def git_commit(project_dir: Path, message: str,
 
     The agent's output is captured (not streamed) and, when ``log_path`` is
     given, written there -- mirroring ``invoke_claude`` so the Reporter stays
-    the only thing the terminal sees.
+    the only thing the terminal sees. ``spec_id`` is the driving task's id,
+    appended as a `Spec: <id>` trailer so the commit stays linked to its spec.
     """
     before = _head(project_dir)
-    prompt = f'"@git-committer (agent)" commit the current changes ({message})'
+    prompt = (
+        f'"@git-committer (agent)" commit the current changes ({message}). '
+        f"Append this trailer verbatim to the commit message, as its own "
+        f"paragraph after a blank line: Spec: {spec_id}"
+    )
     returncode, out, err, timed_out = run_capped(
         [claude_bin, "-p", prompt, "--permission-mode", "acceptEdits"],
         cwd=project_dir, timeout=timeout,
