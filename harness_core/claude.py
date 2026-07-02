@@ -25,7 +25,51 @@ def _load_conventions(project_dir: Path | None,
     return None
 
 
-def build_prompt(task: Task, prev_failure: str | None,
+def _condense(text: str, limit: int) -> str:
+    """Collapse whitespace and truncate to `limit` chars for a one-line summary."""
+    flat = " ".join(text.split())
+    if len(flat) <= limit:
+        return flat
+    return flat[:max(limit - 1, 0)] + "…"
+
+
+def _render_failure_history(history: list[dict], max_chars: int) -> list[str]:
+    """Render every prior failed attempt into prompt lines within `max_chars`
+    total -- older attempts condensed, the most recent shown in full (or as
+    much of it as the remaining budget allows)."""
+    latest = history[-1]
+    older = history[:-1]
+
+    lines = [
+        "",
+        "## Your previous attempts did NOT pass",
+        "Below is feedback from every prior attempt -- earlier attempts are "
+        "condensed, the most recent is shown in full. Diagnose the root cause "
+        "and fix it; do not repeat a fix that already failed.",
+    ]
+
+    latest_budget = max_chars
+    if older:
+        older_total_budget = max(max_chars // 4, 40)
+        per_item = max(older_total_budget // len(older), 40)
+        lines += ["", "### Earlier attempts (condensed)"]
+        for h in older:
+            lines.append(f"- Attempt {h['attempt']}: {_condense(h['report'], per_item)}")
+        # Never let the older summaries crowd out the latest failure -- it
+        # always keeps at least half the total budget.
+        latest_budget = max(max_chars - per_item * len(older), max_chars // 2)
+
+    lines += [
+        "",
+        f"### Attempt {latest['attempt']} (most recent)",
+        "```",
+        latest["report"][-latest_budget:],
+        "```",
+    ]
+    return lines
+
+
+def build_prompt(task: Task, failure_history: list[dict] | None,
                  max_failure_chars: int = MAX_FAILURE_CHARS,
                  stack: str | None = None,
                  project_dir: Path | None = None,
@@ -59,18 +103,8 @@ def build_prompt(task: Task, prev_failure: str | None,
             "",
             conventions,
         ]
-    if prev_failure:
-        parts += [
-            "",
-            "## Your previous attempt did NOT pass",
-            "Below is the feedback from the previous attempt -- either a failing "
-            "verification command with its output, or acceptance criteria that an "
-            "independent reviewer judged unmet. Diagnose the root cause and fix it.",
-            "",
-            "```",
-            prev_failure[-max_failure_chars:],
-            "```",
-        ]
+    if failure_history:
+        parts += _render_failure_history(failure_history, max_failure_chars)
     return "\n".join(parts)
 
 

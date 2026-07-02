@@ -63,13 +63,13 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                title=task.title, updated_at=run_ts)
     rec.setdefault("attempts_log", [])
 
-    prev_failure: str | None = None
+    failure_history: list[dict] = []
     for attempt in range(1, settings.max_attempts + 1):
         reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
         claude_log = log_base / f"attempt-{attempt}.claude.log"
         t0 = time.monotonic()
         ok_claude, _ = invoke_claude(
-            build_prompt(task, prev_failure,
+            build_prompt(task, failure_history,
                          settings.max_failure_chars, stack_name,
                          settings.project_dir),
             settings.project_dir, settings.coding_model, settings.permission_mode,
@@ -128,7 +128,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             reporter.task_passed(task, attempt)
             return "passed"
 
-        prev_failure = failure_report
+        failure_history.append({"attempt": attempt, "report": failure_report})
         rec.update(status="failed", attempts=attempt, updated_at=_now())
         state.save()
 

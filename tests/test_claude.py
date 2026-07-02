@@ -76,5 +76,45 @@ class ConventionsInjectionTests(unittest.TestCase):
             self.assertIn("## Rules", prompt)
 
 
+class FailureHistoryTests(unittest.TestCase):
+    def test_first_attempt_has_no_history_section(self):
+        prompt = build_prompt(_task(), None)
+
+        self.assertNotIn("previous attempt", prompt)
+
+    def test_history_references_every_prior_attempt(self):
+        history = [
+            {"attempt": 1, "report": "$ pytest\nAssertionError: attempt one failed here"},
+            {"attempt": 2, "report": "$ pytest\nAssertionError: attempt two failed here"},
+        ]
+
+        prompt = build_prompt(_task(), history)
+
+        self.assertIn("Attempt 1", prompt)
+        self.assertIn("Attempt 2", prompt)
+        self.assertIn("attempt one failed here", prompt)
+        self.assertIn("attempt two failed here", prompt)
+
+    def test_latest_attempt_shown_in_full_older_ones_condensed(self):
+        history = [
+            {"attempt": 1, "report": "x" * 5000},
+            {"attempt": 2, "report": "y" * 5000},
+        ]
+
+        prompt = build_prompt(_task(), history, max_failure_chars=1000)
+
+        self.assertIn("### Attempt 2 (most recent)", prompt)
+        self.assertIn("y" * 500, prompt)
+        self.assertNotIn("x" * 500, prompt)
+
+    def test_total_history_stays_within_char_budget(self):
+        history = [{"attempt": n, "report": "z" * 5000} for n in range(1, 5)]
+
+        prompt = build_prompt(_task(), history, max_failure_chars=1000)
+
+        history_section = prompt.split("## Your previous attempts did NOT pass", 1)[1]
+        self.assertLess(len(history_section), 1500)
+
+
 if __name__ == "__main__":
     unittest.main()
