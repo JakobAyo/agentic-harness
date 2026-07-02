@@ -18,9 +18,10 @@ So a common stack runs with zero configuration, and anything exotic is one
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 
 # --------------------------------------------------------------------------- #
@@ -41,18 +42,61 @@ def detect_package_manager(project_dir: Path) -> str:
     return "npm"
 
 
+def _node_has_typecheck_script(project_dir: Path) -> bool:
+    """True if package.json defines a ``typecheck`` script to run."""
+    package_json = project_dir / "package.json"
+    if not package_json.exists():
+        return False
+    try:
+        data = json.loads(package_json.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return False
+    return "typecheck" in data.get("scripts", {})
+
+
 def _node_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     if pm in (None, "", "auto"):
         pm = detect_package_manager(project_dir)
     test_gate = (f"npx nyc --check-coverage --lines {min_coverage} {pm} run test"
                 if min_coverage > 0 else f"{pm} run test")
-    return [f"{pm} run lint", test_gate, f"{pm} run build"]
+    gates = [f"{pm} run lint"]
+    if _node_has_typecheck_script(project_dir):
+        gates.append(f"{pm} run typecheck")
+    gates += [test_gate, f"{pm} run build"]
+    return gates
+
+
+def _python_type_check_command(project_dir: Path) -> Optional[str]:
+    """Return the type-check command implied by whichever config marker is
+    present (mypy.ini / pyrightconfig / a [tool.mypy] or [tool.pyright]
+    section in pyproject.toml), or None if no type checker is configured.
+    """
+    if (project_dir / "mypy.ini").exists():
+        return "mypy ."
+    if any(project_dir.glob("pyrightconfig*.json")):
+        return "pyright"
+    pyproject = project_dir / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            text = pyproject.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if "[tool.mypy]" in text:
+            return "mypy ."
+        if "[tool.pyright]" in text:
+            return "pyright"
+    return None
 
 
 def _python_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     test_gate = (f"pytest --cov --cov-fail-under={min_coverage}"
                 if min_coverage > 0 else "pytest")
-    return ["ruff check .", test_gate]
+    gates = ["ruff check ."]
+    type_check = _python_type_check_command(project_dir)
+    if type_check:
+        gates.append(type_check)
+    gates.append(test_gate)
+    return gates
 
 
 # --------------------------------------------------------------------------- #
