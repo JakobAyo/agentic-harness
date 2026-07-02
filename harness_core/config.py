@@ -23,6 +23,7 @@ DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_REVIEW = True  # run the acceptance-criteria review agent after gates pass
 DEFAULT_PERMISSION_MODE = "acceptEdits"
+DEFAULT_REVIEW_PERMISSION_MODE = "plan"  # read-only mode; the reviewer must not edit
 DEFAULT_CLAUDE_BIN = "claude"
 DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
 DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
@@ -126,6 +127,8 @@ def env_defaults() -> dict:
         "review": env_bool("HARNESS_REVIEW", DEFAULT_REVIEW),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
         "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
+        "review_permission_mode": env_str("HARNESS_REVIEW_PERMISSION_MODE",
+                                          DEFAULT_REVIEW_PERMISSION_MODE),
         "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
         "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
@@ -155,6 +158,7 @@ class Settings:
     review_enabled: bool
     max_attempts: int
     permission_mode: str
+    review_permission_mode: str
     claude_bin: str
     package_manager: str
     stack: str

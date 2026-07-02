@@ -313,7 +313,8 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |
 | `HARNESS_GATE_TIMEOUT` | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate; a hung gate is killed. |
-| `HARNESS_PERMISSION_MODE` | `--permission-mode` | `acceptEdits` | Passed to `claude --permission-mode` (auto-accepts file edits). |
+| `HARNESS_PERMISSION_MODE` | `--permission-mode` | `acceptEdits` | Passed to `claude --permission-mode` for the coder (auto-accepts file edits). |
+| `HARNESS_REVIEW_PERMISSION_MODE` | `--review-permission-mode` | `plan` | Passed to `claude --permission-mode` for the read-only acceptance reviewer; must not allow edits. |
 | `HARNESS_CLAUDE_BIN` | `--claude-bin` | `claude` | Path/name of the Claude Code binary. |
 | `HARNESS_STACK` | `--stack` | `auto` | Force a stack profile, or auto-detect from marker files. |
 | `HARNESS_PACKAGE_MANAGER` | `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |

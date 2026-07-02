@@ -59,7 +59,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                          "(otherwise the harness refuses, since the first task's commit "
                          "would sweep them up).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
-                    help="claude --permission-mode (HARNESS_PERMISSION_MODE).")
+                    help="claude --permission-mode for the coder (HARNESS_PERMISSION_MODE).")
+    ap.add_argument("--review-permission-mode", default=defaults["review_permission_mode"],
+                    help="claude --permission-mode for the read-only acceptance reviewer "
+                         "(HARNESS_REVIEW_PERMISSION_MODE); must not allow edits.")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
     ap.add_argument("--stack", default=defaults["stack"],
                     help="Force a stack profile instead of auto-detecting (HARNESS_STACK). "
@@ -100,6 +103,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         review_enabled=args.review,
         max_attempts=args.max_attempts,
         permission_mode=args.permission_mode,
+        review_permission_mode=args.review_permission_mode,
         claude_bin=args.claude_bin,
         package_manager=args.package_manager,
         stack=args.stack,

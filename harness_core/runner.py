@@ -90,7 +90,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             t0 = time.monotonic()
             review_ok, findings = review_acceptance(
                 task, settings.project_dir, settings.review_model,
-                settings.permission_mode, settings.claude_bin, rlog,
+                settings.review_permission_mode, settings.claude_bin, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
             )
             reporter.review_result(review_ok, time.monotonic() - t0, rlog)
