@@ -41,10 +41,18 @@ def detect_package_manager(project_dir: Path) -> str:
     return "npm"
 
 
-def _node_gates(project_dir: Path, pm: str) -> List[str]:
+def _node_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     if pm in (None, "", "auto"):
         pm = detect_package_manager(project_dir)
-    return [f"{pm} run lint", f"{pm} run test", f"{pm} run build"]
+    test_gate = (f"npx nyc --check-coverage --lines {min_coverage} {pm} run test"
+                if min_coverage > 0 else f"{pm} run test")
+    return [f"{pm} run lint", test_gate, f"{pm} run build"]
+
+
+def _python_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
+    test_gate = (f"pytest --cov --cov-fail-under={min_coverage}"
+                if min_coverage > 0 else "pytest")
+    return ["ruff check .", test_gate]
 
 
 # --------------------------------------------------------------------------- #
@@ -59,32 +67,33 @@ class Profile:
     """
     name: str
     markers: tuple
-    gates: Callable[[Path, str], List[str]]
+    gates: Callable[[Path, str, int], List[str]]
 
 
 # Ordered most-specific first. Language/ecosystem markers win over a bare
 # Makefile, which is the last resort before the generic (no-gates) profile.
+# `min_coverage` is only honored by the node/python gate builders; the rest
+# accept and ignore it so every profile shares one call signature.
 PROFILES = (
     Profile("node", ("package.json",), _node_gates),
-    Profile("python", ("pyproject.toml", "setup.py", "setup.cfg"),
-            lambda d, pm: ["ruff check .", "pytest"]),
+    Profile("python", ("pyproject.toml", "setup.py", "setup.cfg"), _python_gates),
     Profile("rust", ("Cargo.toml",),
-            lambda d, pm: ["cargo fmt --check",
+            lambda d, pm, min_coverage=0: ["cargo fmt --check",
                            "cargo clippy --all-targets -- -D warnings",
                            "cargo test", "cargo build"]),
     Profile("go", ("go.mod",),
-            lambda d, pm: ["gofmt -l .", "go vet ./...",
+            lambda d, pm, min_coverage=0: ["gofmt -l .", "go vet ./...",
                            "go test ./...", "go build ./..."]),
     Profile("dotnet", ("*.sln", "*.csproj", "*.fsproj"),
-            lambda d, pm: ["dotnet build", "dotnet test"]),
+            lambda d, pm, min_coverage=0: ["dotnet build", "dotnet test"]),
     Profile("gradle", ("build.gradle", "build.gradle.kts"),
-            lambda d, pm: ["./gradlew build", "./gradlew test"]),
-    Profile("maven", ("pom.xml",), lambda d, pm: ["mvn -B verify"]),
+            lambda d, pm, min_coverage=0: ["./gradlew build", "./gradlew test"]),
+    Profile("maven", ("pom.xml",), lambda d, pm, min_coverage=0: ["mvn -B verify"]),
     Profile("make", ("Makefile", "makefile", "GNUmakefile"),
-            lambda d, pm: ["make lint", "make test"]),
+            lambda d, pm, min_coverage=0: ["make lint", "make test"]),
 )
 
-GENERIC = Profile("generic", (), lambda d, pm: [])
+GENERIC = Profile("generic", (), lambda d, pm, min_coverage=0: [])
 
 
 def known_stacks() -> List[str]:

@@ -26,7 +26,7 @@ def resolve_gates(settings: Settings) -> list[str]:
     if settings.verify_override:
         return settings.verify_override
     profile = resolve_profile(settings.project_dir, settings.stack)
-    return profile.gates(settings.project_dir, settings.package_manager)
+    return profile.gates(settings.project_dir, settings.package_manager, settings.min_coverage)
 
 
 def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attempt: int,

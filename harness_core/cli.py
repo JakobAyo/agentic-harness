@@ -70,6 +70,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--package-manager", default=defaults["package_manager"],
                     choices=["auto", "npm", "pnpm", "yarn", "bun"],
                     help="JS package manager for the 'node' stack (ignored by other stacks).")
+    ap.add_argument("--min-coverage", type=int, default=defaults["min_coverage"],
+                    help="Minimum test coverage percentage; adds a coverage-enforcing "
+                         "gate for the node/python profiles (HARNESS_MIN_COVERAGE). "
+                         "0 (default) disables it.")
     ap.add_argument("--verify", action="append", default=None,
                     help="Override default gates globally (repeatable; or set "
                          "HARNESS_VERIFY, ';;'-separated).")
@@ -107,6 +111,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         claude_bin=args.claude_bin,
         package_manager=args.package_manager,
         stack=args.stack,
+        min_coverage=args.min_coverage,
         verify_override=args.verify,
         max_failure_chars=args.max_failure_chars,
         agent_timeout=args.agent_timeout,

@@ -27,6 +27,7 @@ DEFAULT_REVIEW_PERMISSION_MODE = "plan"  # read-only mode; the reviewer must not
 DEFAULT_CLAUDE_BIN = "claude"
 DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
 DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
+DEFAULT_MIN_COVERAGE = 0          # 0 == off; positive N adds a coverage-fail gate
 DEFAULT_PROJECT_DIR = "."
 STATE_VERSION = 1
 MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
@@ -132,6 +133,9 @@ def env_defaults() -> dict:
         "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
         "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
+        # Negative values are nonsensical thresholds; treat them as off, same
+        # as env_int already does for a non-numeric value.
+        "min_coverage": max(0, env_int("HARNESS_MIN_COVERAGE", DEFAULT_MIN_COVERAGE)),
         "verify": parse_verify(os.environ.get("HARNESS_VERIFY")),
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
         "agent_timeout": env_int("HARNESS_AGENT_TIMEOUT", DEFAULT_AGENT_TIMEOUT),
@@ -162,6 +166,7 @@ class Settings:
     claude_bin: str
     package_manager: str
     stack: str
+    min_coverage: int
     verify_override: list[str] | None
     max_failure_chars: int
     agent_timeout: int
