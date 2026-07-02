@@ -141,9 +141,7 @@ flowchart TD
 
 Feedback from *every* failed attempt is fed back into the next attempt's prompt
 (older attempts condensed, the most recent in full), so the coder fixes the
-*actual* problem without repeating a fix that already failed. The coder prompt
-also injects the target project's own `CLAUDE.md`/`CONVENTIONS.md`, if present.
-If a
+*actual* problem without repeating a fix that already failed. If a
 task is still failing after the last attempt, the run **halts** so a human can
 look — later tasks do not run. The review agent is **read-only**: it inspects and
 judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
