@@ -53,6 +53,7 @@ the build go green. This harness closes both gaps.
 
 - **One task at a time.** Each spec is implemented and committed on its own, so
   history stays readable and a failure halts the run instead of snowballing.
+  Every commit carries a `Spec: <id>` trailer linking it back to its driving task.
 - **Two independent agents.** The coder writes; a separate reviewer on a
   *different model* judges the result against the acceptance criteria and is
   explicitly told to reject tautological tests, deleted tests, and loosened
@@ -145,7 +146,8 @@ Feedback from *every* failed attempt is fed back into the next attempt's prompt
 task is still failing after the last attempt, the run **halts** so a human can
 look — later tasks do not run. The review agent is **read-only**: it inspects and
 judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
-fall back to gates-only passing.
+fall back to gates-only passing, or skip it for a single task by marking that
+spec `type: chore`.
 
 ### One attempt, step by step
 
@@ -247,6 +249,7 @@ Each task is one Markdown file with YAML frontmatter. Copy
 id: T-001
 title: Add a slugify() helper to texttools
 depends_on: []          # optional — documentation/ordering aid
+type: feat              # optional — feat|fix|chore|debug; only chore skips the reviewer
 verify:                 # optional — omit to use the auto-detected stack gates
   - python3 -m py_compile texttools.py
   - python3 -m unittest tests.test_slugify -v
@@ -270,6 +273,10 @@ Files/patterns the implementer should know about. (Optional.)
 - **`id`** — stable identifier used for state tracking. Keep it unique and don't
   recycle it. (Falls back to the filename stem if omitted.)
 - **`title`** — short imperative title; also used in the commit message.
+- **`type`** — optional `feat` / `fix` / `chore` / `debug`. Only `chore` skips
+  the acceptance reviewer (gates-only); every other value, an unrecognised one,
+  or omitting the key runs it. `--no-review` / `HARNESS_REVIEW=0` still overrides
+  this globally.
 - **`verify`** — per-task gate override. Omit it to use the harness defaults.
   Every listed command must exit `0` for the task to pass.
 - The Markdown body (Goal / Acceptance Criteria / Out of Scope / Implementation
@@ -487,13 +494,16 @@ harness-engineering/
 │   ├── runner.py                      #   the per-task feedback loop
 │   ├── telegram.py                    #   optional Telegram mirror of run output
 │   └── _subprocess.py                 #   shared timeout-capped subprocess helper
+├── .claude/skills/                    # bundled skills (create-tasks, release, ...)
 ├── tasks/
 │   └── TEMPLATE.md                    # copy this to author new tasks
 ├── tests/                            # stdlib unittest tests
 │   ├── test_claude.py                #   prompt building (conventions + attempt history)
 │   ├── test_environment.py           #   stack detection + gate resolution
+│   ├── test_git.py                   #   commit message + Spec trailer
 │   ├── test_review.py                #   acceptance reviewer + panel verdict
 │   ├── test_runner.py                #   the per-task feedback loop
+│   ├── test_tasks.py                 #   spec loading + type/review mapping
 │   └── test_telegram.py              #   Telegram mirror
 ├── docs/screenshots/                  # images used in this README
 ├── .env.example                       # copy to .env to set defaults
