@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-07-02
+
+### Added
+- Spec-driven commits: `git_commit()` and the `@git-committer` prompt now append
+  a `Spec: <id>` trailer, linking each commit to its driving task.
+- Optional per-task `type` field (`feat|fix|chore|debug`) in task frontmatter;
+  `chore` tasks skip the acceptance reviewer (gates-only), others run it. The
+  global review switch remains the master control.
+
+### Changed
+- Spec template and acceptance-review guidelines now separate functional
+  requirements (Goal, Acceptance Criteria — judged by the reviewer) from
+  technical/advisory Implementation Notes (guide the implementer, not extra
+  requirements).
+
 ## [0.2.1] - 2026-07-02
 
 ### Added
@@ -67,6 +82,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.3.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.3.0
 [0.2.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.2.1
 [0.2.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.2.0
 [0.1.4]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.1.4

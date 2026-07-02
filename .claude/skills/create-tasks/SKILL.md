@@ -19,16 +19,18 @@ into several ordered tasks.
 ## Workflow
 
 1. **Read the template first.** Open `tasks/TEMPLATE.md` and treat its structure
-   as canonical (frontmatter keys + Goal / Context / Acceptance Criteria / Out of
-   Scope).
+   as canonical (frontmatter keys + the functional Goal / Acceptance Criteria /
+   Out of Scope sections, plus the technical — advisory Implementation Notes
+   section). The reviewer judges only the functional sections; Implementation
+   Notes is context for the coder, not extra requirements.
 
 2. **Understand the target project.** Tasks describe changes to the *target
    project* the harness edits (the `--project-dir`), in whatever language/stack
    it uses, not to this harness repo. If the user's request is vague about
    files/modules, ask 1–2 sharp questions or note reasonable assumptions in the
-   Context section rather than inventing specifics. Don't fabricate file paths
-   you haven't been told about — describe the behaviour and let Context point at
-   what you do know.
+   Implementation Notes section rather than inventing specifics. Don't fabricate
+   file paths you haven't been told about — describe the behaviour and let
+   Implementation Notes point at what you do know.
 
 3. **Decompose.** Break the request into the smallest set of independently
    commit-able tasks. One task = one commit. If task B needs task A's output,
@@ -86,23 +88,26 @@ Keys:
 Mirror `TEMPLATE.md`. The whole body is sent to the model verbatim, so make it
 concrete and self-contained.
 
-- **## Goal** (required) — one or two sentences on *what* to build and *why*,
-  framed as an observable outcome, not an implementation.
-- **## Context** (optional — delete the heading if unused) — files, modules,
-  patterns, and existing test conventions the implementer should know.
-- **## Acceptance Criteria** (required) — a `- [ ]` checklist of observable,
-  verifiable behaviours. At least one criterion should require a test covering
-  the new behaviour. Do **not** add a "gates pass" item: the harness enforces the
-  gates itself (they have their own retry loop and a task only proceeds once they
-  exit 0), and an independent review agent checks these criteria — so they should
-  describe the task's *behaviour*, not restate the gates.
+- **## Goal (functional)** (required) — one or two sentences on *what* to
+  build and *why*, framed as an observable outcome, not an implementation.
+- **## Acceptance Criteria (functional)** (required) — a `- [ ]` checklist of
+  observable, verifiable behaviours. At least one criterion should require a
+  test covering the new behaviour. Do **not** add a "gates pass" item: the
+  harness enforces the gates itself (they have their own retry loop and a task
+  only proceeds once they exit 0), and an independent review agent checks these
+  criteria against the functional sections only — so they should describe the
+  task's *behaviour*, not restate the gates.
 - **## Out of Scope** (optional — delete if unused) — explicitly excluded work,
   to keep the agent from wandering.
+- **## Implementation Notes (technical — advisory)** (optional — delete the
+  heading if unused) — files, modules, patterns, and existing test conventions
+  the implementer should know. Advisory only: the reviewer does not judge this
+  section or treat it as additional requirements.
 
 ## Quality bar
 
 - Acceptance criteria are observable and checkable, not "code is clean".
 - Each task is independently commit-able and minimal.
 - `depends_on` and file numbering agree (a dependency has a lower number).
-- No invented file paths; assumptions live in Context, phrased as assumptions.
+- No invented file paths; assumptions live in Implementation Notes, phrased as assumptions.
 - The dry run parses every file with no errors and no duplicate ids.

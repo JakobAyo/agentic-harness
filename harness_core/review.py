@@ -44,6 +44,11 @@ def build_review_prompt(task: Task, lens: str | None = None) -> str:
         "whether EVERY acceptance criterion in the task is fully and correctly "
         "satisfied by the current state of the code.",
         "",
+        "Judge only the functional sections (Goal, Acceptance Criteria). Any "
+        "technical or implementation-notes section is advisory context for the "
+        "coder, not an additional requirement -- do not fail a task for missing "
+        "something that appears only there.",
+        "",
         f"## Task: {task.id} — {task.title}",
         "",
         task.body,
