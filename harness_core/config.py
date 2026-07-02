@@ -22,10 +22,13 @@ DEFAULT_MODEL = "claude-opus-4-8"  # used by the acceptance-criteria review agen
 DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_REVIEW = True  # run the acceptance-criteria review agent after gates pass
+DEFAULT_REVIEW_PANEL = 1  # number of independent reviewers; 1 == today's single-reviewer behaviour
 DEFAULT_PERMISSION_MODE = "acceptEdits"
+DEFAULT_REVIEW_PERMISSION_MODE = "plan"  # read-only mode; the reviewer must not edit
 DEFAULT_CLAUDE_BIN = "claude"
 DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
 DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
+DEFAULT_MIN_COVERAGE = 0          # 0 == off; positive N adds a coverage-fail gate
 DEFAULT_PROJECT_DIR = "."
 STATE_VERSION = 1
 MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
@@ -124,11 +127,18 @@ def env_defaults() -> dict:
         "model": env_str("HARNESS_MODEL", DEFAULT_MODEL),
         "coding_model": env_str("HARNESS_CODING_MODEL", DEFAULT_CODING_MODEL),
         "review": env_bool("HARNESS_REVIEW", DEFAULT_REVIEW),
+        # A panel smaller than 1 is nonsensical; clamp it to the single-reviewer floor.
+        "review_panel": max(1, env_int("HARNESS_REVIEW_PANEL", DEFAULT_REVIEW_PANEL)),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
         "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
+        "review_permission_mode": env_str("HARNESS_REVIEW_PERMISSION_MODE",
+                                          DEFAULT_REVIEW_PERMISSION_MODE),
         "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
         "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
+        # Negative values are nonsensical thresholds; treat them as off, same
+        # as env_int already does for a non-numeric value.
+        "min_coverage": max(0, env_int("HARNESS_MIN_COVERAGE", DEFAULT_MIN_COVERAGE)),
         "verify": parse_verify(os.environ.get("HARNESS_VERIFY")),
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
         "agent_timeout": env_int("HARNESS_AGENT_TIMEOUT", DEFAULT_AGENT_TIMEOUT),
@@ -153,11 +163,14 @@ class Settings:
     model: str
     coding_model: str
     review_enabled: bool
+    review_panel: int
     max_attempts: int
     permission_mode: str
+    review_permission_mode: str
     claude_bin: str
     package_manager: str
     stack: str
+    min_coverage: int
     verify_override: list[str] | None
     max_failure_chars: int
     agent_timeout: int

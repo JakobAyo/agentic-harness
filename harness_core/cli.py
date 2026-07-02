@@ -13,6 +13,7 @@ from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
+from .skills import sync_agent_skills
 from .state import State
 from .tasks import Task, load_tasks
 from .telegram import TeeStream, TelegramNotifier
@@ -44,6 +45,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     default=defaults["review"],
                     help="Disable the acceptance-criteria review agent "
                          "(or set HARNESS_REVIEW=0). Tasks then pass on gates alone.")
+    ap.add_argument("--review-panel", type=int, default=defaults["review_panel"],
+                    help="Number of independent reviewers to run per attempt; the "
+                         "overall verdict is PASS only on a majority PASS "
+                         "(HARNESS_REVIEW_PANEL; default 1, matching a single reviewer).")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
@@ -59,7 +64,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                          "(otherwise the harness refuses, since the first task's commit "
                          "would sweep them up).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
-                    help="claude --permission-mode (HARNESS_PERMISSION_MODE).")
+                    help="claude --permission-mode for the coder (HARNESS_PERMISSION_MODE).")
+    ap.add_argument("--review-permission-mode", default=defaults["review_permission_mode"],
+                    help="claude --permission-mode for the read-only acceptance reviewer "
+                         "(HARNESS_REVIEW_PERMISSION_MODE); must not allow edits.")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
     ap.add_argument("--stack", default=defaults["stack"],
                     help="Force a stack profile instead of auto-detecting (HARNESS_STACK). "
@@ -67,6 +75,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--package-manager", default=defaults["package_manager"],
                     choices=["auto", "npm", "pnpm", "yarn", "bun"],
                     help="JS package manager for the 'node' stack (ignored by other stacks).")
+    ap.add_argument("--min-coverage", type=int, default=defaults["min_coverage"],
+                    help="Minimum test coverage percentage; adds a coverage-enforcing "
+                         "gate for the node/python profiles (HARNESS_MIN_COVERAGE). "
+                         "0 (default) disables it.")
     ap.add_argument("--verify", action="append", default=None,
                     help="Override default gates globally (repeatable; or set "
                          "HARNESS_VERIFY, ';;'-separated).")
@@ -98,11 +110,14 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         model=args.model,
         coding_model=args.coding_model,
         review_enabled=args.review,
+        review_panel=args.review_panel,
         max_attempts=args.max_attempts,
         permission_mode=args.permission_mode,
+        review_permission_mode=args.review_permission_mode,
         claude_bin=args.claude_bin,
         package_manager=args.package_manager,
         stack=args.stack,
+        min_coverage=args.min_coverage,
         verify_override=args.verify,
         max_failure_chars=args.max_failure_chars,
         agent_timeout=args.agent_timeout,
@@ -198,6 +213,12 @@ def main() -> int:
             print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
                   "Claude Code or pass --claude-bin.", file=sys.stderr)
             return 2
+
+        # Deliver bundled skills so the headless agents (cwd=project-dir) can
+        # discover and lazy-load them instead of us inlining every methodology.
+        synced = sync_agent_skills(settings.project_dir)
+        if synced:
+            reporter.skills_synced(synced)
 
         return run_tasks(tasks, state, settings, reporter)
     finally:

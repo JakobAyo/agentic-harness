@@ -118,6 +118,11 @@ class Reporter:
         self._w(self._c(f"\nRun halted at {task_id}.", "bold", "red")
                 + self._c(" Fix and re-run to resume.", "dim"))
 
+    def skills_synced(self, names: list[str]) -> None:
+        mark = self._glyph("↦", "->")
+        self._w(self._c(f"{mark} skills  ", "dim")
+                + self._c(", ".join(names) + " → .claude/skills", "dim"))
+
     def warn(self, text: str) -> None:
         mark = self._glyph("⚠", "!")
         self._w(self._c(f"{mark} warning: ", "bold", "yellow") + self._c(text, "yellow"))

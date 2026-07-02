@@ -18,9 +18,10 @@ So a common stack runs with zero configuration, and anything exotic is one
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List
+from typing import Callable, List, Optional
 
 
 # --------------------------------------------------------------------------- #
@@ -41,10 +42,88 @@ def detect_package_manager(project_dir: Path) -> str:
     return "npm"
 
 
-def _node_gates(project_dir: Path, pm: str) -> List[str]:
+def _node_has_typecheck_script(project_dir: Path) -> bool:
+    """True if package.json defines a ``typecheck`` script to run."""
+    package_json = project_dir / "package.json"
+    if not package_json.exists():
+        return False
+    try:
+        data = json.loads(package_json.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return False
+    return "typecheck" in data.get("scripts", {})
+
+
+def _node_has_structure_check_config(project_dir: Path) -> bool:
+    """True if a dependency-cruiser config is present at the project root."""
+    return any((project_dir / name).exists()
+               for name in (".dependency-cruiser.js", ".dependency-cruiser.json"))
+
+
+def _node_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     if pm in (None, "", "auto"):
         pm = detect_package_manager(project_dir)
-    return [f"{pm} run lint", f"{pm} run test", f"{pm} run build"]
+    test_gate = (f"npx nyc --check-coverage --lines {min_coverage} {pm} run test"
+                if min_coverage > 0 else f"{pm} run test")
+    gates = [f"{pm} run lint"]
+    if _node_has_typecheck_script(project_dir):
+        gates.append(f"{pm} run typecheck")
+    if _node_has_structure_check_config(project_dir):
+        gates.append("npx depcruise --validate .")
+    gates += [test_gate, f"{pm} run build"]
+    return gates
+
+
+def _python_type_check_command(project_dir: Path) -> Optional[str]:
+    """Return the type-check command implied by whichever config marker is
+    present (mypy.ini / pyrightconfig / a [tool.mypy] or [tool.pyright]
+    section in pyproject.toml), or None if no type checker is configured.
+    """
+    if (project_dir / "mypy.ini").exists():
+        return "mypy ."
+    if any(project_dir.glob("pyrightconfig*.json")):
+        return "pyright"
+    pyproject = project_dir / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            text = pyproject.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if "[tool.mypy]" in text:
+            return "mypy ."
+        if "[tool.pyright]" in text:
+            return "pyright"
+    return None
+
+
+def _python_has_structure_check_config(project_dir: Path) -> bool:
+    """True if an import-linter config is present (``.importlinter`` or a
+    ``[tool.importlinter]`` section in ``pyproject.toml``).
+    """
+    if (project_dir / ".importlinter").exists():
+        return True
+    pyproject = project_dir / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            text = pyproject.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if "[tool.importlinter]" in text:
+            return True
+    return False
+
+
+def _python_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
+    test_gate = (f"pytest --cov --cov-fail-under={min_coverage}"
+                if min_coverage > 0 else "pytest")
+    gates = ["ruff check ."]
+    type_check = _python_type_check_command(project_dir)
+    if type_check:
+        gates.append(type_check)
+    if _python_has_structure_check_config(project_dir):
+        gates.append("lint-imports")
+    gates.append(test_gate)
+    return gates
 
 
 # --------------------------------------------------------------------------- #
@@ -59,32 +138,33 @@ class Profile:
     """
     name: str
     markers: tuple
-    gates: Callable[[Path, str], List[str]]
+    gates: Callable[[Path, str, int], List[str]]
 
 
 # Ordered most-specific first. Language/ecosystem markers win over a bare
 # Makefile, which is the last resort before the generic (no-gates) profile.
+# `min_coverage` is only honored by the node/python gate builders; the rest
+# accept and ignore it so every profile shares one call signature.
 PROFILES = (
     Profile("node", ("package.json",), _node_gates),
-    Profile("python", ("pyproject.toml", "setup.py", "setup.cfg"),
-            lambda d, pm: ["ruff check .", "pytest"]),
+    Profile("python", ("pyproject.toml", "setup.py", "setup.cfg"), _python_gates),
     Profile("rust", ("Cargo.toml",),
-            lambda d, pm: ["cargo fmt --check",
+            lambda d, pm, min_coverage=0: ["cargo fmt --check",
                            "cargo clippy --all-targets -- -D warnings",
                            "cargo test", "cargo build"]),
     Profile("go", ("go.mod",),
-            lambda d, pm: ["gofmt -l .", "go vet ./...",
+            lambda d, pm, min_coverage=0: ["gofmt -l .", "go vet ./...",
                            "go test ./...", "go build ./..."]),
     Profile("dotnet", ("*.sln", "*.csproj", "*.fsproj"),
-            lambda d, pm: ["dotnet build", "dotnet test"]),
+            lambda d, pm, min_coverage=0: ["dotnet build", "dotnet test"]),
     Profile("gradle", ("build.gradle", "build.gradle.kts"),
-            lambda d, pm: ["./gradlew build", "./gradlew test"]),
-    Profile("maven", ("pom.xml",), lambda d, pm: ["mvn -B verify"]),
+            lambda d, pm, min_coverage=0: ["./gradlew build", "./gradlew test"]),
+    Profile("maven", ("pom.xml",), lambda d, pm, min_coverage=0: ["mvn -B verify"]),
     Profile("make", ("Makefile", "makefile", "GNUmakefile"),
-            lambda d, pm: ["make lint", "make test"]),
+            lambda d, pm, min_coverage=0: ["make lint", "make test"]),
 )
 
-GENERIC = Profile("generic", (), lambda d, pm: [])
+GENERIC = Profile("generic", (), lambda d, pm, min_coverage=0: [])
 
 
 def known_stacks() -> List[str]:
