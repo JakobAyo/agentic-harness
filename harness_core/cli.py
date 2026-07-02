@@ -13,6 +13,7 @@ from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
+from .skills import sync_agent_skills
 from .state import State
 from .tasks import Task, load_tasks
 from .telegram import TeeStream, TelegramNotifier
@@ -212,6 +213,12 @@ def main() -> int:
             print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
                   "Claude Code or pass --claude-bin.", file=sys.stderr)
             return 2
+
+        # Deliver bundled skills so the headless agents (cwd=project-dir) can
+        # discover and lazy-load them instead of us inlining every methodology.
+        synced = sync_agent_skills(settings.project_dir)
+        if synced:
+            reporter.skills_synced(synced)
 
         return run_tasks(tasks, state, settings, reporter)
     finally:

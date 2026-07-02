@@ -49,6 +49,9 @@ def build_review_prompt(task: Task, lens: str | None = None) -> str:
         task.body,
         "",
         "## How to review",
+        "- Use the `acceptance-review` skill for the full methodology, including "
+        "how to spot gamed tests and shortcuts that pass gates without solving "
+        "the task.",
     ]
     if lens:
         parts.append(
@@ -57,28 +60,6 @@ def build_review_prompt(task: Task, lens: str | None = None) -> str:
             f"but weigh this lens most heavily."
         )
     parts += [
-        "- Inspect the current working tree. The coder's changes are NOT yet "
-        "committed; `git status` and `git diff HEAD` show exactly what changed.",
-        "- Read whatever files you need to confirm each acceptance criterion "
-        "against the actual code and tests.",
-        "- Judge ONLY against the acceptance criteria in the task. Do not invent "
-        "new requirements, and do not demand anything listed as out of scope.",
-        "- Be strict but fair: treat a criterion as met only when you can point "
-        "to concrete evidence in the code or tests.",
-        "- Tests must genuinely exercise the behaviour. Treat a criterion as "
-        "UNMET if its test is tautological (e.g. asserts a constant), mocks "
-        "away the very thing under test, asserts on a hardcoded value "
-        "engineered to match, or is skipped/xfail'd. Gates passing does NOT "
-        "prove a test is meaningful.",
-        "- Watch for shortcuts that pass verification without solving the task: "
-        "weakened assertions, narrowed scope, deleted or disabled tests, or "
-        "loosened lint/type configs. Any of these is a FAIL even if all gates "
-        "are green.",
-        "",
-        "## Rules",
-        "- You are READ-ONLY. Do NOT modify, create, or delete any files, and do "
-        "NOT commit. Only read and inspect.",
-        "",
         "## Output format",
         "Go through each acceptance criterion and briefly state whether it is met "
         "and the evidence. Then, as the VERY LAST line of your response, output "
