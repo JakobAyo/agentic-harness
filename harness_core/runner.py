@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .claude import build_prompt, invoke_claude
 from .commands import run_command
@@ -26,6 +27,28 @@ def resolve_gates(settings: Settings) -> list[str]:
         return settings.verify_override
     profile = resolve_profile(settings.project_dir, settings.stack)
     return profile.gates(settings.project_dir, settings.package_manager)
+
+
+def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attempt: int,
+              gate_timeout: int, reporter: Reporter) -> tuple[bool, str | None, list[str]]:
+    """Run every gate (no early exit), aggregating all failures into one report.
+
+    Returns (all_passed, failure_report, failed_cmds).
+    """
+    failed_cmds: list[str] = []
+    sections: list[str] = []
+    for idx, cmd in enumerate(verify_cmds):
+        vlog = log_base / f"attempt-{attempt}.verify-{idx}.log"
+        t0 = time.monotonic()
+        code, output = run_command(cmd, project_dir, vlog, gate_timeout)
+        reporter.verify_result(cmd, code == 0, code, time.monotonic() - t0, vlog)
+        if code != 0:
+            failed_cmds.append(cmd)
+            sections.append(f"$ {cmd}\n(exit {code})\n\n{output}")
+
+    if not sections:
+        return True, None, []
+    return False, "\n\n---\n\n".join(sections), failed_cmds
 
 
 def process_task(task: Task, verify_cmds: list[str], state: State,
@@ -53,18 +76,10 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
         )
         reporter.model_done(ok_claude, time.monotonic() - t0, claude_log)
 
-        verify_ok, failure_report, failed_cmd = True, None, None
-        for idx, cmd in enumerate(verify_cmds):
-            vlog = log_base / f"attempt-{attempt}.verify-{idx}.log"
-            t0 = time.monotonic()
-            code, output = run_command(cmd, settings.project_dir, vlog,
-                                       settings.gate_timeout)
-            reporter.verify_result(cmd, code == 0, code,
-                                   time.monotonic() - t0, vlog)
-            if code != 0:
-                verify_ok, failed_cmd = False, cmd
-                failure_report = f"$ {cmd}\n(exit {code})\n\n{output}"
-                break
+        verify_ok, failure_report, failed_cmds = _run_gates(
+            verify_cmds, settings.project_dir, log_base, attempt,
+            settings.gate_timeout, reporter,
+        )
 
         # Acceptance-criteria review: an independent agent only runs once the
         # command gates are green, and its FAIL flows back like a gate failure.
@@ -89,7 +104,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
 
         rec["attempts_log"].append({
             "attempt": attempt, "time": run_ts, "ok": verify_ok,
-            "failed_cmd": failed_cmd, "review_ok": review_ok,
+            "failed_cmds": failed_cmds, "review_ok": review_ok,
             "claude_log": str(claude_log),
         })
 
