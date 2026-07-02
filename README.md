@@ -126,8 +126,8 @@ flowchart TD
     SKIP -- yes --> SKIPPED[/skip/] --> NEXT([continue])
     SKIP -- no --> ATTEMPT["attempt n of max-attempts"]
     ATTEMPT --> CODE["coder implements the task<br/>Sonnet 4.6"]
-    CODE --> GATES["run gates in order<br/>stop at first failure"]
-    GATES -->|a gate fails| FB["collect failure output"]
+    CODE --> GATES["run all gates<br/>collect every failure"]
+    GATES -->|any gate fails| FB["aggregate failure output"]
     GATES -->|all pass| REVIEW{review enabled?}
     REVIEW -- no --> COMMIT
     REVIEW -- yes --> JUDGE["reviewer checks every<br/>acceptance criterion<br/>Opus 4.8"]
@@ -139,8 +139,11 @@ flowchart TD
     COMMIT --> PASSED[/task passed/] --> NEXT
 ```
 
-The gate output (or the reviewer's findings) from a failed attempt is fed back
-into the next attempt's prompt, so the coder fixes the *actual* problem. If a
+Feedback from *every* failed attempt is fed back into the next attempt's prompt
+(older attempts condensed, the most recent in full), so the coder fixes the
+*actual* problem without repeating a fix that already failed. The coder prompt
+also injects the target project's own `CLAUDE.md`/`CONVENTIONS.md`, if present.
+If a
 task is still failing after the last attempt, the run **halts** so a human can
 look — later tasks do not run. The review agent is **read-only**: it inspects and
 judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
@@ -158,8 +161,8 @@ sequenceDiagram
     R->>C: prompt = task + gates + any prior failure
     C-->>R: edits files in the project
     R->>G: run lint / test / build
-    alt a gate fails
-        G-->>R: non-zero exit + output
+    alt any gate fails
+        G-->>R: aggregated non-zero exits + output
         R->>C: retry with failure feedback
     else all gates pass
         G-->>R: all exit 0
@@ -319,6 +322,7 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_CLAUDE_BIN` | `--claude-bin` | `claude` | Path/name of the Claude Code binary. |
 | `HARNESS_STACK` | `--stack` | `auto` | Force a stack profile, or auto-detect from marker files. |
 | `HARNESS_PACKAGE_MANAGER` | `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |
+| `HARNESS_MIN_COVERAGE` | `--min-coverage` | `0` | Minimum test-coverage %; a positive N adds a coverage-enforcing gate to the node/python profiles. `0` disables it. |
 | `HARNESS_VERIFY` | `--verify` | (auto from stack) | Override default gates globally; `;;`-separated (or newlines). |
 | `HARNESS_TELEGRAM` | `--telegram` / `--no-telegram` | `1` (on) | Mirror run output to a Telegram chat (only when a token **and** chat id are also set). |
 | `HARNESS_TELEGRAM_TOKEN` | `--telegram-token` | (none) | Telegram bot token from @BotFather. |
@@ -337,15 +341,18 @@ are flag-only (no env var).
 | `--model` | `claude-opus-4-8` | Model for the acceptance-criteria review agent. |
 | `--coding-model` | `claude-sonnet-4-6` | Model used for the coding task. |
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
+| `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. |
 | `--max-attempts` | `5` | Retries per task before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call. |
 | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate. |
 | `--allow-dirty` | (off) | Run even if the project's git tree has uncommitted changes. |
-| `--permission-mode` | `acceptEdits` | Passed to `claude` (auto-accepts file edits). |
+| `--permission-mode` | `acceptEdits` | Passed to `claude` for the coder (auto-accepts file edits). |
+| `--review-permission-mode` | `plan` | Passed to `claude` for the read-only reviewer; must not allow edits. |
 | `--claude-bin` | `claude` | Path/name of the Claude Code binary. |
 | `--stack` | `auto` | Force a stack profile (`node`/`python`/`rust`/`go`/…) or auto-detect. |
 | `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |
+| `--min-coverage` | `0` | Minimum test-coverage %; adds a coverage gate for node/python. `0` disables it. |
 | `--verify` | (auto) | Override default gates globally (repeatable). |
 | `--telegram` / `--no-telegram` | (on when creds set) | Enable/disable mirroring run output to a Telegram chat. |
 | `--telegram-token` | (none) | Telegram bot token (`HARNESS_TELEGRAM_TOKEN`). |
@@ -377,6 +384,12 @@ are resolved with this precedence (highest first):
    The `node` package manager (`pnpm`/`yarn`/`bun`/`npm`) is detected from the
    lockfile; force it with `--package-manager`. Force a whole profile with
    `--stack` (skips detection).
+
+   The `node`/`python` profiles also add gates **only when the project is
+   already configured for them**: a type-check (`typecheck` script / `mypy` /
+   `pyright`), a structure check (`dependency-cruiser` / `import-linter`), and a
+   coverage gate when `--min-coverage` > 0. Absent that config they are skipped,
+   so the defaults above are unchanged.
 4. **Generic fallback** — no markers matched. The harness runs **no** gates and
    warns you to set `HARNESS_VERIFY` or per-task `verify:`.
 
@@ -477,8 +490,12 @@ harness-engineering/
 │   └── _subprocess.py                 #   shared timeout-capped subprocess helper
 ├── tasks/
 │   └── TEMPLATE.md                    # copy this to author new tasks
-├── tests/
-│   └── test_telegram.py               # stdlib unittest tests
+├── tests/                            # stdlib unittest tests
+│   ├── test_claude.py                #   prompt building (conventions + attempt history)
+│   ├── test_environment.py           #   stack detection + gate resolution
+│   ├── test_review.py                #   acceptance reviewer + panel verdict
+│   ├── test_runner.py                #   the per-task feedback loop
+│   └── test_telegram.py              #   Telegram mirror
 ├── docs/screenshots/                  # images used in this README
 ├── .env.example                       # copy to .env to set defaults
 ├── CHANGELOG.md                       # release history
