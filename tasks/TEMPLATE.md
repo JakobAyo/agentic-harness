@@ -18,18 +18,16 @@ verify:
   - <build command>
 ---
 
-## Goal
+> The reviewer judges only the **functional** sections (Goal, Acceptance
+> Criteria) below. The **technical** section is advisory context for the
+> implementer, not additional requirements.
+
+## Goal (functional)
 
 One or two sentences: what to build and why. Be concrete about the observable
 outcome, not the implementation.
 
-## Context
-
-Files, modules, or patterns the implementer should know about. Point at the
-relevant parts of the codebase so the agent doesn't have to guess.
-(Optional — delete if not needed.)
-
-## Acceptance Criteria
+## Acceptance Criteria (functional)
 
 Make these observable and verifiable. The harness runs the `verify` gates itself
 (a task only passes once they exit 0), and a separate review agent checks every
@@ -42,4 +40,11 @@ criterion below is met — so describe the task's behaviour here, not the gates.
 ## Out of Scope
 
 Anything explicitly NOT part of this task — keeps the agent from wandering.
+(Optional — delete if not needed.)
+
+## Implementation Notes (technical — advisory)
+
+Files, modules, or patterns the implementer should know about. Point at the
+relevant parts of the codebase so the agent doesn't have to guess. Advisory
+only — the reviewer does not treat this section as extra acceptance criteria.
 (Optional — delete if not needed.)

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from harness_core.config import DEFAULT_PERMISSION_MODE, DEFAULT_REVIEW_PERMISSION_MODE
-from harness_core.review import review_acceptance
+from harness_core.review import build_review_prompt, review_acceptance
 from harness_core.tasks import Task
 
 _TASK = Task(id="T-000", title="dummy", verify=None, body="body",
@@ -33,6 +33,15 @@ def _fake_run_capped_for(verdicts):
         return 0, raw, "", False
 
     return fake_run_capped
+
+
+class BuildReviewPromptTests(unittest.TestCase):
+    def test_prompt_instructs_technical_notes_are_advisory_not_extra_requirements(self):
+        prompt = build_review_prompt(_TASK)
+
+        self.assertIn("functional sections", prompt)
+        self.assertIn("advisory", prompt)
+        self.assertIn("not an additional requirement", prompt)
 
 
 class ReviewPermissionModeTests(unittest.TestCase):
