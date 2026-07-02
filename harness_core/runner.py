@@ -116,6 +116,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                 commit = git_commit(
                     settings.project_dir,
                     f"{task.id} {task.title}",
+                    task.id,
                     settings.claude_bin,
                     log_base / f"attempt-{attempt}.commit.log",
                     settings.agent_timeout,
