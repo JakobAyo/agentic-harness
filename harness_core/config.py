@@ -32,7 +32,6 @@ DEFAULT_MIN_COVERAGE = 0          # 0 == off; positive N adds a coverage-fail ga
 DEFAULT_PROJECT_DIR = "."
 STATE_VERSION = 1
 MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
-MAX_CONVENTIONS_CHARS = 8000  # how much of a project's CLAUDE.md/CONVENTIONS.md to inject
 DEFAULT_AGENT_TIMEOUT = 1800  # seconds per claude agent call (coder/review/commit)
 DEFAULT_GATE_TIMEOUT = 900    # seconds per verification gate command
 

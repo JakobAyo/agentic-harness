@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-07-02
+
+### Added
+- Prompt-composition logging so the coder prompt's context sources are visible.
+- Bundled `acceptance-review` skill, synced into managed projects.
+- `release` skill for cutting versioned releases.
+
+### Changed
+- Dropped the redundant project-convention injection from the coder prompt.
+
 ## [0.2.0] - 2026-07-02
 
 ### Added
@@ -57,6 +67,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.2.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.2.1
 [0.2.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.2.0
 [0.1.4]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.1.4
 [0.1.3]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.1.3
