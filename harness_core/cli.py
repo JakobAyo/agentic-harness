@@ -44,6 +44,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     default=defaults["review"],
                     help="Disable the acceptance-criteria review agent "
                          "(or set HARNESS_REVIEW=0). Tasks then pass on gates alone.")
+    ap.add_argument("--review-panel", type=int, default=defaults["review_panel"],
+                    help="Number of independent reviewers to run per attempt; the "
+                         "overall verdict is PASS only on a majority PASS "
+                         "(HARNESS_REVIEW_PANEL; default 1, matching a single reviewer).")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
@@ -105,6 +109,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         model=args.model,
         coding_model=args.coding_model,
         review_enabled=args.review,
+        review_panel=args.review_panel,
         max_attempts=args.max_attempts,
         permission_mode=args.permission_mode,
         review_permission_mode=args.review_permission_mode,

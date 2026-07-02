@@ -309,6 +309,7 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_MODEL` | `--model` | `claude-opus-4-8` | Model for the acceptance-criteria **review** agent. |
 | `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` | Model used for the **coding** task. |
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
+| `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per task before the run halts. |
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |

@@ -93,6 +93,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                 task, settings.project_dir, settings.review_model,
                 settings.review_permission_mode, settings.claude_bin, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
+                settings.review_panel,
             )
             reporter.review_result(review_ok, time.monotonic() - t0, rlog)
             if not review_ok:

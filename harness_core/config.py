@@ -22,6 +22,7 @@ DEFAULT_MODEL = "claude-opus-4-8"  # used by the acceptance-criteria review agen
 DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_REVIEW = True  # run the acceptance-criteria review agent after gates pass
+DEFAULT_REVIEW_PANEL = 1  # number of independent reviewers; 1 == today's single-reviewer behaviour
 DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_REVIEW_PERMISSION_MODE = "plan"  # read-only mode; the reviewer must not edit
 DEFAULT_CLAUDE_BIN = "claude"
@@ -127,6 +128,8 @@ def env_defaults() -> dict:
         "model": env_str("HARNESS_MODEL", DEFAULT_MODEL),
         "coding_model": env_str("HARNESS_CODING_MODEL", DEFAULT_CODING_MODEL),
         "review": env_bool("HARNESS_REVIEW", DEFAULT_REVIEW),
+        # A panel smaller than 1 is nonsensical; clamp it to the single-reviewer floor.
+        "review_panel": max(1, env_int("HARNESS_REVIEW_PANEL", DEFAULT_REVIEW_PANEL)),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
         "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
         "review_permission_mode": env_str("HARNESS_REVIEW_PERMISSION_MODE",
@@ -161,6 +164,7 @@ class Settings:
     model: str
     coding_model: str
     review_enabled: bool
+    review_panel: int
     max_attempts: int
     permission_mode: str
     review_permission_mode: str

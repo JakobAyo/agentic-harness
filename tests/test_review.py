@@ -6,6 +6,7 @@ Run with:  python -m unittest discover -s tests
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,6 +14,25 @@ from unittest.mock import patch
 from harness_core.config import DEFAULT_PERMISSION_MODE, DEFAULT_REVIEW_PERMISSION_MODE
 from harness_core.review import review_acceptance
 from harness_core.tasks import Task
+
+_TASK = Task(id="T-000", title="dummy", verify=None, body="body",
+            path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+
+
+def _fake_run_capped_for(verdicts):
+    """Build a run_capped side_effect that returns `verdicts` in call order.
+
+    Each entry is (ok, result_text); `ok` drives the JSON `is_error` flag so
+    `invoke_claude` reports it regardless of the fake exit code.
+    """
+    responses = iter(verdicts)
+
+    def fake_run_capped(cmd, **kwargs):
+        ok, text = next(responses)
+        raw = json.dumps({"result": text, "is_error": not ok})
+        return 0, raw, "", False
+
+    return fake_run_capped
 
 
 class ReviewPermissionModeTests(unittest.TestCase):
@@ -38,6 +58,69 @@ class ReviewPermissionModeTests(unittest.TestCase):
         mode_idx = cmd.index("--permission-mode") + 1
         self.assertEqual(cmd[mode_idx], DEFAULT_REVIEW_PERMISSION_MODE)
         self.assertNotIn(DEFAULT_PERMISSION_MODE, cmd)
+
+
+class ReviewPanelMajorityTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def _run(self, verdicts, panel_size):
+        with patch("harness_core.claude.run_capped",
+                   side_effect=_fake_run_capped_for(verdicts)):
+            return review_acceptance(
+                _TASK, Path("/tmp/project"), "claude-opus-4-8",
+                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                panel_size=panel_size,
+            )
+
+    def test_panel_size_one_pass_matches_single_reviewer(self):
+        ok, feedback = self._run([(True, "looks good\nVERDICT: PASS")], panel_size=1)
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+
+    def test_panel_size_one_fail_matches_single_reviewer(self):
+        ok, feedback = self._run([(True, "missing X\nVERDICT: FAIL")], panel_size=1)
+        self.assertFalse(ok)
+        self.assertIn("missing X", feedback)
+
+    def test_majority_pass_wins_over_one_dissenter(self):
+        ok, feedback = self._run([
+            (True, "all good\nVERDICT: PASS"),
+            (True, "fine\nVERDICT: PASS"),
+            (True, "unique-fail-A\nVERDICT: FAIL"),
+        ], panel_size=3)
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+
+    def test_majority_fail_aggregates_every_dissenting_reviewer(self):
+        ok, feedback = self._run([
+            (True, "ok\nVERDICT: PASS"),
+            (True, "unique-fail-A\nVERDICT: FAIL"),
+            (True, "unique-fail-B\nVERDICT: FAIL"),
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("unique-fail-A", feedback)
+        self.assertIn("unique-fail-B", feedback)
+
+    def test_tie_resolves_to_fail(self):
+        ok, _ = self._run([
+            (True, "all good\nVERDICT: PASS"),
+            (True, "missing X\nVERDICT: FAIL"),
+        ], panel_size=2)
+        self.assertFalse(ok)
+
+    def test_errored_or_ambiguous_reviewer_counts_as_fail_in_tally(self):
+        ok, feedback = self._run([
+            (True, "unique-fail-A\nVERDICT: FAIL"),
+            (False, "boom, no verdict line"),  # errored -> conservative FAIL
+            (True, "ok\nVERDICT: PASS"),
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("unique-fail-A", feedback)
+        self.assertIn("boom, no verdict line", feedback)
+        self.assertIn("reviewer agent itself errored", feedback)
 
 
 if __name__ == "__main__":
