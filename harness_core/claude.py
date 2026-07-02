@@ -6,13 +6,30 @@ import json
 from pathlib import Path
 
 from ._subprocess import run_capped
-from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
+from .config import DEFAULT_AGENT_TIMEOUT, MAX_CONVENTIONS_CHARS, MAX_FAILURE_CHARS
 from .tasks import Task
+
+CONVENTIONS_FILENAMES = ("CLAUDE.md", "CONVENTIONS.md")
+
+
+def _load_conventions(project_dir: Path | None,
+                      max_chars: int = MAX_CONVENTIONS_CHARS) -> str | None:
+    """Read the target project's own convention doc, if any, truncated to
+    `max_chars` so an oversized file can't dominate the prompt."""
+    if project_dir is None:
+        return None
+    for name in CONVENTIONS_FILENAMES:
+        path = project_dir / name
+        if path.is_file():
+            return path.read_text(encoding="utf-8", errors="replace")[:max_chars]
+    return None
 
 
 def build_prompt(task: Task, prev_failure: str | None,
                  max_failure_chars: int = MAX_FAILURE_CHARS,
-                 stack: str | None = None) -> str:
+                 stack: str | None = None,
+                 project_dir: Path | None = None,
+                 max_conventions_chars: int = MAX_CONVENTIONS_CHARS) -> str:
     intro = ("You are an automated coding agent working inside an existing "
              "software project.")
     if stack and stack != "generic":
@@ -33,6 +50,15 @@ def build_prompt(task: Task, prev_failure: str | None,
         "- Fix the real cause of failures; do not weaken tests, types, or lint configs to pass.",
         "- Do NOT run git commands; the harness handles commits.",
     ]
+    conventions = _load_conventions(project_dir, max_conventions_chars)
+    if conventions:
+        parts += [
+            "",
+            "## Project conventions",
+            "The target project documents its own conventions below. Follow them.",
+            "",
+            conventions,
+        ]
     if prev_failure:
         parts += [
             "",
