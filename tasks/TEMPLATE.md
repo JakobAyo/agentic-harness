@@ -5,6 +5,9 @@ id: T-000
 title: Short imperative title for the task
 # IDs of tasks that must pass before this one (documentation/ordering aid).
 depends_on: []
+# OPTIONAL: feat | fix | chore | debug. Only `chore` skips the acceptance
+# reviewer (gates only); every other value, or omitting this key, runs it.
+type: feat
 # OPTIONAL: override the harness's default gates for this task.
 # Omit this key entirely to use the auto-detected stack's defaults.
 # Every command listed here must exit 0 for the task to be marked passed.

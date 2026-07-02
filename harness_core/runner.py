@@ -14,7 +14,7 @@ from .git import git_commit, is_git_repo
 from .reporter import Reporter
 from .review import review_acceptance
 from .state import State
-from .tasks import Task
+from .tasks import Task, review_required
 
 
 def _now() -> str:
@@ -84,8 +84,10 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
 
         # Acceptance-criteria review: an independent agent only runs once the
         # command gates are green, and its FAIL flows back like a gate failure.
+        # The global switch (settings.review_enabled) is the master; a task's
+        # `type` can additionally skip it (see tasks.review_required).
         review_ok: bool | None = None
-        if verify_ok and settings.review_enabled:
+        if verify_ok and settings.review_enabled and review_required(task.type):
             rlog = log_base / f"attempt-{attempt}.review.log"
             reporter.review_start(settings.review_model)
             t0 = time.monotonic()

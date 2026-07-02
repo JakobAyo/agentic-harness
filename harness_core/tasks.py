@@ -8,6 +8,18 @@ from pathlib import Path
 
 from .frontmatter import parse_frontmatter
 
+VALID_TYPES = {"feat", "fix", "chore", "debug"}
+
+# The single type -> review-weight mapping: `chore` is gate-only (skips the
+# acceptance reviewer); everything else -- including an absent or unrecognised
+# type -- keeps the conservative default of running it.
+_NO_REVIEW_TYPES = {"chore"}
+
+
+def review_required(task_type: str | None) -> bool:
+    """Whether the acceptance-review agent should run for this task type."""
+    return task_type not in _NO_REVIEW_TYPES
+
 
 @dataclass
 class Task:
@@ -17,6 +29,7 @@ class Task:
     body: str
     path: Path
     content_hash: str
+    type: str | None = None  # feat | fix | chore | debug; None => unset/unrecognised
 
 
 def _as_list(value) -> list[str]:
@@ -59,6 +72,11 @@ def load_tasks(specs: Path) -> list[Task]:
         # (even empty) overrides the defaults.
         verify = None if verify_raw in (None, "") else _as_list(verify_raw)
 
+        type_raw = meta.get("type")
+        task_type = str(type_raw).strip().lower() if type_raw else None
+        if task_type not in VALID_TYPES:
+            task_type = None
+
         tasks.append(Task(
             id=tid,
             title=str(meta.get("title") or tid),
@@ -66,5 +84,6 @@ def load_tasks(specs: Path) -> list[Task]:
             body=body,
             path=p,
             content_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            type=task_type,
         ))
     return tasks
