@@ -73,6 +73,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
                          settings.max_failure_chars, stack_name),
             settings.project_dir, settings.coding_model, settings.permission_mode,
             settings.claude_bin, claude_log, settings.agent_timeout,
+            log_composition=True,
         )
         reporter.model_done(ok_claude, time.monotonic() - t0, claude_log)
 

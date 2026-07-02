@@ -5,11 +5,14 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from harness_core.claude import build_prompt
+from harness_core.claude import build_prompt, invoke_claude
 from harness_core.tasks import Task
 
 
@@ -75,6 +78,60 @@ class FailureHistoryTests(unittest.TestCase):
 
         history_section = prompt.split("## Your previous attempts did NOT pass", 1)[1]
         self.assertLess(len(history_section), 1500)
+
+
+_COMPOSITION_RE = re.compile(
+    r"\[composition\] total≈(\d+) chars, failure-history≈(\d+) chars")
+
+
+def _fake_run_capped(cmd, **kwargs):
+    return 0, json.dumps({"result": "ok"}), "", False
+
+
+class CompositionLoggingTests(unittest.TestCase):
+    def test_first_attempt_reports_zero_history_chars(self):
+        prompt = build_prompt(_task(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.claude.run_capped", side_effect=_fake_run_capped):
+                invoke_claude(prompt, Path(tmp), "claude-opus-4-8", "acceptEdits",
+                              "claude", log_path, log_composition=True)
+
+            log_text = log_path.read_text(encoding="utf-8")
+            match = _COMPOSITION_RE.search(log_text)
+            self.assertIsNotNone(match)
+            total_chars, history_chars = int(match.group(1)), int(match.group(2))
+            self.assertEqual(total_chars, len(prompt))
+            self.assertEqual(history_chars, 0)
+            self.assertIn("=== PROMPT ===", log_text)
+            self.assertIn(prompt, log_text)
+
+    def test_retry_reports_nonzero_history_chars(self):
+        history = [{"attempt": 1, "report": "AssertionError: boom"}]
+        prompt = build_prompt(_task(), history)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-2.claude.log"
+            with patch("harness_core.claude.run_capped", side_effect=_fake_run_capped):
+                invoke_claude(prompt, Path(tmp), "claude-opus-4-8", "acceptEdits",
+                              "claude", log_path, log_composition=True)
+
+            log_text = log_path.read_text(encoding="utf-8")
+            match = _COMPOSITION_RE.search(log_text)
+            self.assertIsNotNone(match)
+            total_chars, history_chars = int(match.group(1)), int(match.group(2))
+            self.assertEqual(total_chars, len(prompt))
+            self.assertGreater(history_chars, 0)
+
+    def test_composition_not_logged_when_disabled(self):
+        prompt = build_prompt(_task(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "review.log"
+            with patch("harness_core.claude.run_capped", side_effect=_fake_run_capped):
+                invoke_claude(prompt, Path(tmp), "claude-opus-4-8", "acceptEdits",
+                              "claude", log_path)
+
+            log_text = log_path.read_text(encoding="utf-8")
+            self.assertIsNone(_COMPOSITION_RE.search(log_text))
 
 
 if __name__ == "__main__":

@@ -54,6 +54,20 @@ def _render_failure_history(history: list[dict], max_chars: int) -> list[str]:
     return lines
 
 
+_FAILURE_HISTORY_MARKER = "## Your previous attempts did NOT pass"
+
+
+def _compose_summary(prompt: str) -> str:
+    """One-line, scannable readout of what filled the prompt: total size vs.
+    the failure-history portion (both approximate char-count proxies for
+    tokens, since the harness is stdlib-only and has no tokenizer)."""
+    total_chars = len(prompt)
+    marker_idx = prompt.find(_FAILURE_HISTORY_MARKER)
+    history_chars = len(prompt) - marker_idx if marker_idx != -1 else 0
+    return (f"[composition] total≈{total_chars} chars, "
+            f"failure-history≈{history_chars} chars")
+
+
 def build_prompt(task: Task, failure_history: list[dict] | None,
                  max_failure_chars: int = MAX_FAILURE_CHARS,
                  stack: str | None = None) -> str:
@@ -85,8 +99,14 @@ def build_prompt(task: Task, failure_history: list[dict] | None,
 def invoke_claude(prompt: str, project_dir: Path, model: str,
                   permission_mode: str, claude_bin: str,
                   log_path: Path,
-                  timeout: int = DEFAULT_AGENT_TIMEOUT) -> tuple[bool, str]:
-    """Run `claude -p` headless. Returns (ok, result_text)."""
+                  timeout: int = DEFAULT_AGENT_TIMEOUT,
+                  log_composition: bool = False) -> tuple[bool, str]:
+    """Run `claude -p` headless. Returns (ok, result_text).
+
+    `log_composition` prefixes the log with a one-line prompt-composition
+    summary (total vs. failure-history size) -- only meaningful for the coder
+    prompt, which is the only one that grows a failure-history section.
+    """
     cmd = [
         claude_bin, "-p", prompt,
         "--model", model,
@@ -107,9 +127,10 @@ def invoke_claude(prompt: str, project_dir: Path, model: str,
         except (json.JSONDecodeError, AttributeError):
             pass
 
+    composition_header = f"{_compose_summary(prompt)}\n\n" if log_composition else ""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(
-        f"=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{raw}\n\n"
+        f"{composition_header}=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{raw}\n\n"
         f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",
         encoding="utf-8",
     )
