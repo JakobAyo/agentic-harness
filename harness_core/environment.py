@@ -54,6 +54,12 @@ def _node_has_typecheck_script(project_dir: Path) -> bool:
     return "typecheck" in data.get("scripts", {})
 
 
+def _node_has_structure_check_config(project_dir: Path) -> bool:
+    """True if a dependency-cruiser config is present at the project root."""
+    return any((project_dir / name).exists()
+               for name in (".dependency-cruiser.js", ".dependency-cruiser.json"))
+
+
 def _node_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     if pm in (None, "", "auto"):
         pm = detect_package_manager(project_dir)
@@ -62,6 +68,8 @@ def _node_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     gates = [f"{pm} run lint"]
     if _node_has_typecheck_script(project_dir):
         gates.append(f"{pm} run typecheck")
+    if _node_has_structure_check_config(project_dir):
+        gates.append("npx depcruise --validate .")
     gates += [test_gate, f"{pm} run build"]
     return gates
 
@@ -88,6 +96,23 @@ def _python_type_check_command(project_dir: Path) -> Optional[str]:
     return None
 
 
+def _python_has_structure_check_config(project_dir: Path) -> bool:
+    """True if an import-linter config is present (``.importlinter`` or a
+    ``[tool.importlinter]`` section in ``pyproject.toml``).
+    """
+    if (project_dir / ".importlinter").exists():
+        return True
+    pyproject = project_dir / "pyproject.toml"
+    if pyproject.exists():
+        try:
+            text = pyproject.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if "[tool.importlinter]" in text:
+            return True
+    return False
+
+
 def _python_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str]:
     test_gate = (f"pytest --cov --cov-fail-under={min_coverage}"
                 if min_coverage > 0 else "pytest")
@@ -95,6 +120,8 @@ def _python_gates(project_dir: Path, pm: str, min_coverage: int = 0) -> List[str
     type_check = _python_type_check_command(project_dir)
     if type_check:
         gates.append(type_check)
+    if _python_has_structure_check_config(project_dir):
+        gates.append("lint-imports")
     gates.append(test_gate)
     return gates
 

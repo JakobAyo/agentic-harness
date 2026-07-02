@@ -62,6 +62,52 @@ class PythonTypeCheckGateTests(unittest.TestCase):
             self.assertIn("pyright", gates)
 
 
+class PythonStructureCheckGateTests(unittest.TestCase):
+    def test_no_structure_gate_without_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = resolve_profile(Path(tmp), "python")
+            self.assertEqual(profile.gates(Path(tmp), "auto", 0),
+                            ["ruff check .", "pytest"])
+
+    def test_structure_gate_added_for_importlinter_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".importlinter").write_text("[importlinter]\n")
+            profile = resolve_profile(Path(tmp), "python")
+            gates = profile.gates(Path(tmp), "auto", 0)
+            self.assertIn("lint-imports", gates)
+
+    def test_structure_gate_added_for_pyproject_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "pyproject.toml").write_text("[tool.importlinter]\n")
+            profile = resolve_profile(Path(tmp), "python")
+            gates = profile.gates(Path(tmp), "auto", 0)
+            self.assertIn("lint-imports", gates)
+
+    def test_structure_gate_does_not_replace_other_gates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".importlinter").write_text("[importlinter]\n")
+            profile = resolve_profile(Path(tmp), "python")
+            gates = profile.gates(Path(tmp), "auto", 0)
+            self.assertEqual(gates, ["ruff check .", "lint-imports", "pytest"])
+
+
+class NodeStructureCheckGateTests(unittest.TestCase):
+    def test_no_structure_gate_without_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text(json.dumps({"scripts": {}}))
+            profile = resolve_profile(Path(tmp), "node")
+            gates = profile.gates(Path(tmp), "npm", 0)
+            self.assertEqual(gates, ["npm run lint", "npm run test", "npm run build"])
+
+    def test_structure_gate_added_for_dependency_cruiser_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "package.json").write_text(json.dumps({"scripts": {}}))
+            (Path(tmp) / ".dependency-cruiser.json").write_text("{}")
+            profile = resolve_profile(Path(tmp), "node")
+            gates = profile.gates(Path(tmp), "npm", 0)
+            self.assertIn("npx depcruise --validate .", gates)
+
+
 class NodeCoverageGateTests(unittest.TestCase):
     def test_gates_unchanged_when_min_coverage_off(self):
         profile = resolve_profile(Path("/tmp"), "node")
