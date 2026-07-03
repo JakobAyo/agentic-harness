@@ -8,6 +8,11 @@ depends_on: []
 # OPTIONAL: feat | fix | chore | debug. Only `chore` skips the acceptance
 # reviewer (gates only); every other value, or omitting this key, runs it.
 type: feat
+# OPTIONAL: the feature branch this task's work belongs on, e.g.
+# feature/search-box. Give two or more *consecutive* tasks the same value to
+# group them into one feature the harness branches out, completes, and merges
+# back as a unit. Omit this key for a task that doesn't need branch grouping.
+branch: feature/search-box
 # OPTIONAL: override the harness's default gates for this task.
 # Omit this key entirely to use the auto-detected stack's defaults.
 # Every command listed here must exit 0 for the task to be marked passed.

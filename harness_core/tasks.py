@@ -30,6 +30,7 @@ class Task:
     path: Path
     content_hash: str
     type: str | None = None  # feat | fix | chore | debug; None => unset/unrecognised
+    branch: str | None = None  # feature branch name; None => unset
 
 
 def _as_list(value) -> list[str]:
@@ -77,6 +78,10 @@ def load_tasks(specs: Path) -> list[Task]:
         if task_type not in VALID_TYPES:
             task_type = None
 
+        branch_raw = meta.get("branch")
+        branch = str(branch_raw).strip() if branch_raw else None
+        branch = branch or None
+
         tasks.append(Task(
             id=tid,
             title=str(meta.get("title") or tid),
@@ -85,5 +90,6 @@ def load_tasks(specs: Path) -> list[Task]:
             path=p,
             content_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
             type=task_type,
+            branch=branch,
         ))
     return tasks

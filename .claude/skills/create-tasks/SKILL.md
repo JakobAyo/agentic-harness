@@ -82,6 +82,7 @@ Keys:
 | `title` | yes | Short imperative phrase; used in the commit message. |
 | `depends_on` | yes | List of ids that must pass first (use `[]` if none). |
 | `verify` | no | **Omit entirely** to use the harness's auto-detected stack gates (lint/test/build for the detected stack). Only include it to override gates for this one task, using commands that fit the project's stack. An explicit list — even `[]` — replaces the defaults. |
+| `branch` | no | Names the feature branch this task's work belongs on, e.g. `feature/search-box`. Giving two or more tasks the same `branch` value groups them into one feature that the harness branches, completes, and merges back as a unit. Tasks sharing a feature **must be numbered consecutively** — the harness groups by sorted filename order, not by the `branch` value alone. |
 
 ## Body — strict format
 
