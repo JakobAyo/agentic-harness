@@ -5,6 +5,7 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import re
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,8 @@ from unittest.mock import patch
 
 from harness_core.pr import build_pr_text, commits_since, gh_available, open_pull_request
 from harness_core.tasks import Task
+
+_HARNESS_CORE = Path(__file__).resolve().parent.parent / "harness_core"
 
 
 def _run_git(project_dir: Path, *args: str) -> subprocess.CompletedProcess:
@@ -139,6 +142,41 @@ class GhCallTests(unittest.TestCase):
         with patch("harness_core.pr.subprocess.run") as mock_run:
             mock_run.return_value.returncode = 0
             self.assertTrue(gh_available())
+
+
+class NoMergeAuditTests(unittest.TestCase):
+    """Regression guard for T-005's hardest requirement: the harness must
+    never merge, approve, or close a pull request itself. Scans every module
+    that is allowed to shell out to `gh` for those subcommands, so the
+    invariant can't reappear silently in a future edit.
+    """
+
+    _FORBIDDEN = re.compile(r"gh[^\n]*\bpr\s+(merge|close|review)\b")
+
+    def test_no_module_in_harness_core_invokes_merge_close_or_review(self):
+        offenders = []
+        for path in sorted(_HARNESS_CORE.glob("*.py")):
+            source = path.read_text(encoding="utf-8")
+            if self._FORBIDDEN.search(source):
+                offenders.append(path.name)
+        self.assertEqual(offenders, [])
+
+    def test_open_pull_request_only_ever_shells_out_to_pr_create(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+
+            def fake_run_capped(cmd, **kwargs):
+                calls.append(cmd)
+                return 0, "https://example.com/pr/1\n", "", False
+
+            with patch("harness_core.pr.run_capped", side_effect=fake_run_capped):
+                open_pull_request(Path(tmp), "main", "feature/x", "Title", "Body")
+
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][:3], ["gh", "pr", "create"])
+            self.assertNotIn("merge", calls[0])
+            self.assertNotIn("close", calls[0])
+            self.assertNotIn("review", calls[0])
 
 
 if __name__ == "__main__":
