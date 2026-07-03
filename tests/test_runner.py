@@ -285,5 +285,119 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             self.assertTrue((project_dir / "T-2.txt").exists())
 
 
+class FeatureCompletionDocsTests(unittest.TestCase):
+    """Once every task in a feature group passes, the harness updates
+    CHANGELOG.md and makes one best-effort README.md attempt, committing the
+    result before the next group starts (see task T-004).
+    """
+
+    def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            max_attempts=1,
+            permission_mode="acceptEdits",
+            review_permission_mode="plan",
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=["true"],
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
+                            claude_bin, log_path, timeout, log_composition=False):
+        match = re.search(r"## Task: (\S+)", prompt)
+        if match:
+            (project_dir / f"{match.group(1)}.txt").write_text(match.group(1), encoding="utf-8")
+        return True, ""
+
+    def _fake_git_commit(self, project_dir, message, spec_id, claude_bin="claude",
+                         log_path=None, timeout=60):
+        _run_git(project_dir, "add", "-A")
+        r = _run_git(project_dir, "commit", "-q", "-m", message)
+        if r.returncode != 0:
+            return None
+        return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
+
+    def test_feature_group_triggers_one_changelog_update_and_one_readme_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+            (project_dir / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [0.1.0] - 2026-01-01\n\n### Added\n- Initial.\n",
+                encoding="utf-8",
+            )
+            _run_git(project_dir, "add", "CHANGELOG.md")
+            _run_git(project_dir, "commit", "-q", "-m", "add changelog")
+
+            tasks = [
+                Task(id="T-1", title="A1", verify=None, body="",
+                     path=project_dir / "T-1.md", content_hash="h1",
+                     branch="feature/a"),
+                Task(id="T-2", title="A2", verify=None, body="",
+                     path=project_dir / "T-2.md", content_hash="h2",
+                     branch="feature/a"),
+            ]
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
+                 patch.object(runner, "update_changelog") as changelog_mock, \
+                 patch.object(runner, "update_readme_best_effort") as readme_mock:
+                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+
+            self.assertEqual(exit_code, 0)
+            changelog_mock.assert_called_once()
+            self.assertEqual(changelog_mock.call_args[0][1], tasks)
+            readme_mock.assert_called_once()
+            self.assertEqual(readme_mock.call_args[0][1], tasks)
+
+    def test_branchless_run_never_touches_readme_or_changelog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            tasks = [
+                Task(id="T-1", title="A1", verify=None, body="",
+                     path=project_dir / "T-1.md", content_hash="h1"),
+                Task(id="T-2", title="A2", verify=None, body="",
+                     path=project_dir / "T-2.md", content_hash="h2"),
+            ]
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
+                 patch.object(runner, "update_changelog") as changelog_mock, \
+                 patch.object(runner, "update_readme_best_effort") as readme_mock:
+                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+
+            self.assertEqual(exit_code, 0)
+            changelog_mock.assert_not_called()
+            readme_mock.assert_not_called()
+            self.assertFalse((project_dir / "CHANGELOG.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

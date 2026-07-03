@@ -200,6 +200,14 @@ class Reporter:
         self._w(self._c("   ! git commit skipped (project dir is not a git repo)",
                         "yellow"))
 
+    def feature_docs_updated(self, branch: str, sha: str | None) -> None:
+        dot = self._glyph("●", "*")
+        if sha:
+            self._w(self._c(f"\n{dot} docs updated for {branch}  ", "dim")
+                    + self._c(sha[:12], "yellow"))
+        else:
+            self._w(self._c(f"\n{dot} docs unchanged for {branch}", "dim"))
+
     def task_passed(self, task, attempts: int) -> None:
         elapsed = time.monotonic() - self._task_start
         mark = self._c(self._glyph("✓", "[OK]"), "bold", "green")

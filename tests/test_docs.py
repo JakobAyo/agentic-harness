@@ -1,0 +1,119 @@
+"""Unit tests for `harness_core.docs` (feature-completion README/CHANGELOG
+updates -- see task T-004).
+
+Run with:  python -m unittest discover -s tests
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from harness_core.docs import update_changelog, update_readme_best_effort
+from harness_core.tasks import Task
+
+
+def _task(tid: str, title: str) -> Task:
+    return Task(id=tid, title=title, verify=None, body="",
+                path=Path(f"/tmp/{tid}.md"), content_hash="h", branch="feature/x")
+
+
+_EXISTING_CHANGELOG = """# Changelog
+
+All notable changes to this project are documented here.
+
+## [0.3.1] - 2026-07-02
+
+### Changed
+- Something.
+
+## [0.3.0] - 2026-07-02
+
+### Added
+- Something else.
+"""
+
+
+class UpdateChangelogTests(unittest.TestCase):
+    def test_creates_unreleased_section_above_latest_dated_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            (project_dir / "CHANGELOG.md").write_text(_EXISTING_CHANGELOG, encoding="utf-8")
+
+            update_changelog(project_dir, [_task("T-1", "Add a thing")])
+
+            text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
+            unreleased_idx = text.index("## [Unreleased]")
+            latest_idx = text.index("## [0.3.1]")
+            self.assertLess(unreleased_idx, latest_idx)
+            self.assertIn("### Added", text)
+            self.assertIn("- T-1: Add a thing", text)
+
+    def test_appends_bullets_for_every_task_in_the_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            (project_dir / "CHANGELOG.md").write_text(_EXISTING_CHANGELOG, encoding="utf-8")
+
+            update_changelog(project_dir, [
+                _task("T-1", "Add a thing"),
+                _task("T-2", "Add another thing"),
+            ])
+
+            text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
+            self.assertIn("- T-1: Add a thing", text)
+            self.assertIn("- T-2: Add another thing", text)
+
+    def test_second_group_reuses_the_existing_unreleased_section(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            (project_dir / "CHANGELOG.md").write_text(_EXISTING_CHANGELOG, encoding="utf-8")
+
+            update_changelog(project_dir, [_task("T-1", "First feature")])
+            update_changelog(project_dir, [_task("T-2", "Second feature")])
+
+            text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
+            self.assertEqual(text.count("## [Unreleased]"), 1)
+            self.assertIn("- T-1: First feature", text)
+            self.assertIn("- T-2: Second feature", text)
+
+    def test_missing_changelog_is_left_absent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+
+            update_changelog(project_dir, [_task("T-1", "Add a thing")])
+
+            self.assertFalse((project_dir / "CHANGELOG.md").exists())
+
+
+class UpdateReadmeBestEffortTests(unittest.TestCase):
+    def test_delegates_to_the_coding_agent_exactly_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            with patch("harness_core.docs.invoke_claude", return_value=(True, "")) as mock_invoke:
+                update_readme_best_effort(
+                    project_dir, [_task("T-1", "Add a thing")],
+                    "coding-model", "acceptEdits", "claude",
+                    Path(tmp) / "readme.log", 60,
+                )
+
+            mock_invoke.assert_called_once()
+            prompt = mock_invoke.call_args[0][0]
+            self.assertIn("T-1: Add a thing", prompt)
+            self.assertIn("README.md", prompt)
+
+    def test_a_claude_error_is_not_raised_as_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            with patch("harness_core.docs.invoke_claude", return_value=(False, "boom")):
+                update_readme_best_effort(
+                    project_dir, [_task("T-1", "Add a thing")],
+                    "coding-model", "acceptEdits", "claude",
+                    Path(tmp) / "readme.log", 60,
+                )
+            # No exception -- best-effort means a bad outcome is swallowed.
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,7 @@ from pathlib import Path
 from .claude import build_prompt, invoke_claude
 from .commands import run_command
 from .config import Settings
+from .docs import update_changelog, update_readme_best_effort
 from .environment import resolve_profile
 from .git import current_branch, git_commit, is_git_repo, switch_branch
 from .reporter import Reporter
@@ -140,6 +141,26 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
     return "failed"
 
 
+def _finish_feature_group(branch: str, group_tasks: list[Task],
+                          settings: Settings, reporter: Reporter) -> None:
+    """Best-effort docs pass once every task in a feature group has passed:
+    always append a CHANGELOG entry, make one best-effort attempt to update
+    README.md, and commit whatever changed before moving to the next group.
+    """
+    log_base = settings.logs_root / "_features" / branch.replace("/", "_") / _now()
+    update_changelog(settings.project_dir, group_tasks)
+    update_readme_best_effort(
+        settings.project_dir, group_tasks, settings.coding_model,
+        settings.permission_mode, settings.claude_bin,
+        log_base / "readme.log", settings.agent_timeout,
+    )
+    commit = git_commit(
+        settings.project_dir, f"update docs for {branch}", group_tasks[-1].id,
+        settings.claude_bin, log_base / "docs-commit.log", settings.agent_timeout,
+    )
+    reporter.feature_docs_updated(branch, commit)
+
+
 def run_tasks(tasks: list[Task], state: State, settings: Settings,
               reporter: Reporter) -> int:
     """Run every task in order; halt on the first failure. Returns an exit code."""
@@ -154,8 +175,9 @@ def run_tasks(tasks: list[Task], state: State, settings: Settings,
     base_branch = current_branch(settings.project_dir) if use_branching else None
     use_branching = use_branching and base_branch is not None
     active_branch: str | None = None
+    group_tasks: list[Task] = []
 
-    for task in tasks:
+    for i, task in enumerate(tasks):
         if state.is_passed(task):
             reporter.task_skipped(task)
             continue
@@ -164,6 +186,7 @@ def run_tasks(tasks: list[Task], state: State, settings: Settings,
             switch_branch(settings.project_dir, base_branch)
             switch_branch(settings.project_dir, task.branch, base=base_branch)
             active_branch = task.branch
+            group_tasks = []
 
         gates = task.verify if task.verify is not None else base_gates
         status = process_task(task, gates, state, settings, reporter, stack_name)
@@ -172,6 +195,13 @@ def run_tasks(tasks: list[Task], state: State, settings: Settings,
             reporter.summary()
             reporter.run_halted(task.id)
             return 1
+
+        if use_branching and task.branch is not None:
+            group_tasks.append(task)
+            next_task = tasks[i + 1] if i + 1 < len(tasks) else None
+            if next_task is None or next_task.branch != task.branch:
+                _finish_feature_group(task.branch, group_tasks, settings, reporter)
+                group_tasks = []
 
     state.save()
     reporter.summary()
