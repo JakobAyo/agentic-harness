@@ -10,7 +10,7 @@ from .claude import build_prompt, invoke_claude
 from .commands import run_command
 from .config import Settings
 from .environment import resolve_profile
-from .git import git_commit, is_git_repo
+from .git import current_branch, git_commit, is_git_repo, switch_branch
 from .reporter import Reporter
 from .review import review_acceptance
 from .state import State
@@ -145,10 +145,26 @@ def run_tasks(tasks: list[Task], state: State, settings: Settings,
     """Run every task in order; halt on the first failure. Returns an exit code."""
     base_gates = resolve_gates(settings)
     stack_name = resolve_profile(settings.project_dir, settings.stack).name
+
+    # Feature-branch grouping: consecutive tasks sharing a `branch` value run
+    # on that branch, branched from the run's starting ("base") branch --
+    # never from a previous feature's branch. A task with no `branch` never
+    # triggers a checkout, so branch-less runs behave exactly as before.
+    use_branching = is_git_repo(settings.project_dir)
+    base_branch = current_branch(settings.project_dir) if use_branching else None
+    use_branching = use_branching and base_branch is not None
+    active_branch: str | None = None
+
     for task in tasks:
         if state.is_passed(task):
             reporter.task_skipped(task)
             continue
+
+        if use_branching and task.branch is not None and task.branch != active_branch:
+            switch_branch(settings.project_dir, base_branch)
+            switch_branch(settings.project_dir, task.branch, base=base_branch)
+            active_branch = task.branch
+
         gates = task.verify if task.verify is not None else base_gates
         status = process_task(task, gates, state, settings, reporter, stack_name)
         if status != "passed":

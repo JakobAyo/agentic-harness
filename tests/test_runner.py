@@ -5,6 +5,8 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import re
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from harness_core import runner
 from harness_core.config import Settings
+from harness_core.git import current_branch
 from harness_core.state import State
 from harness_core.tasks import Task
 
@@ -136,6 +139,150 @@ class ReviewGatingByTaskTypeTests(unittest.TestCase):
         for task_type in ("feat", "fix", "debug", "chore", None):
             review_mock = self._run_process_task(task_type, review_enabled=False)
             review_mock.assert_not_called()
+
+
+def _run_git(project_dir: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args], cwd=str(project_dir), capture_output=True, text=True,
+    )
+
+
+def _init_repo(project_dir: Path) -> str:
+    """Init a throwaway repo with one commit; returns the initial branch name."""
+    _run_git(project_dir, "init", "-q")
+    _run_git(project_dir, "config", "user.email", "test@example.com")
+    _run_git(project_dir, "config", "user.name", "Test")
+    (project_dir / "README.md").write_text("hello\n", encoding="utf-8")
+    _run_git(project_dir, "add", "README.md")
+    _run_git(project_dir, "commit", "-q", "-m", "initial commit")
+    return current_branch(project_dir)
+
+
+class FeatureBranchGroupingTests(unittest.TestCase):
+    """`run_tasks` groups consecutive same-`branch` tasks onto one feature
+    branch, always forked from the run's starting branch -- exercised
+    against a real temporary git repo (see task T-003).
+    """
+
+    def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            max_attempts=1,
+            permission_mode="acceptEdits",
+            review_permission_mode="plan",
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=["true"],
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
+                            claude_bin, log_path, timeout, log_composition=False):
+        task_id = re.search(r"## Task: (\S+)", prompt).group(1)
+        (project_dir / f"{task_id}.txt").write_text(task_id, encoding="utf-8")
+        return True, ""
+
+    def _fake_git_commit(self, project_dir, message, spec_id, claude_bin="claude",
+                         log_path=None, timeout=60):
+        _run_git(project_dir, "add", "-A")
+        _run_git(project_dir, "commit", "-q", "-m", message)
+        return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
+
+    def test_two_feature_groups_branch_from_base_not_from_each_other(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = _init_repo(project_dir)
+
+            tasks = [
+                Task(id="T-1", title="A1", verify=None, body="",
+                     path=project_dir / "T-1.md", content_hash="h1",
+                     branch="feature/a"),
+                Task(id="T-2", title="A2", verify=None, body="",
+                     path=project_dir / "T-2.md", content_hash="h2",
+                     branch="feature/a"),
+                Task(id="T-3", title="B1", verify=None, body="",
+                     path=project_dir / "T-3.md", content_hash="h3",
+                     branch="feature/b"),
+                Task(id="T-4", title="B2", verify=None, body="",
+                     path=project_dir / "T-4.md", content_hash="h4",
+                     branch="feature/b"),
+            ]
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit):
+                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+
+            self.assertEqual(exit_code, 0)
+            # Ends on the second feature's branch.
+            self.assertEqual(current_branch(project_dir), "feature/b")
+
+            # feature/a has group A's commits but not group B's.
+            _run_git(project_dir, "checkout", "-q", "feature/a")
+            self.assertTrue((project_dir / "T-1.txt").exists())
+            self.assertTrue((project_dir / "T-2.txt").exists())
+            self.assertFalse((project_dir / "T-3.txt").exists())
+            self.assertFalse((project_dir / "T-4.txt").exists())
+
+            # feature/b was forked from the base branch, not from feature/a:
+            # it has group B's commits but none of group A's.
+            _run_git(project_dir, "checkout", "-q", "feature/b")
+            self.assertTrue((project_dir / "T-3.txt").exists())
+            self.assertTrue((project_dir / "T-4.txt").exists())
+            self.assertFalse((project_dir / "T-1.txt").exists())
+            self.assertFalse((project_dir / "T-2.txt").exists())
+
+            # The base branch itself never picked up any task's changes.
+            _run_git(project_dir, "checkout", "-q", base_branch)
+            self.assertFalse((project_dir / "T-1.txt").exists())
+            self.assertFalse((project_dir / "T-3.txt").exists())
+
+    def test_branchless_run_never_switches_branches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = _init_repo(project_dir)
+
+            tasks = [
+                Task(id="T-1", title="A1", verify=None, body="",
+                     path=project_dir / "T-1.md", content_hash="h1"),
+                Task(id="T-2", title="A2", verify=None, body="",
+                     path=project_dir / "T-2.md", content_hash="h2"),
+            ]
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
+                 patch.object(runner, "switch_branch") as switch_mock:
+                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+
+            self.assertEqual(exit_code, 0)
+            switch_mock.assert_not_called()
+            self.assertEqual(current_branch(project_dir), base_branch)
+            self.assertTrue((project_dir / "T-1.txt").exists())
+            self.assertTrue((project_dir / "T-2.txt").exists())
 
 
 if __name__ == "__main__":
