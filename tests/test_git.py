@@ -5,16 +5,34 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.git import git_commit
+from harness_core.git import current_branch, git_commit, push_branch, switch_branch
 
 
 def _fake_run_capped(cmd, **kwargs):
     return 0, "committed", "", False
+
+
+def _run(project_dir, *args):
+    return subprocess.run(
+        ["git", *args], cwd=str(project_dir), capture_output=True, text=True,
+    )
+
+
+def _init_repo(project_dir: Path) -> str:
+    """Init a throwaway repo with one commit; returns the initial branch name."""
+    _run(project_dir, "init", "-q")
+    _run(project_dir, "config", "user.email", "test@example.com")
+    _run(project_dir, "config", "user.name", "Test")
+    (project_dir / "README.md").write_text("hello\n", encoding="utf-8")
+    _run(project_dir, "add", "README.md")
+    _run(project_dir, "commit", "-q", "-m", "initial commit")
+    return current_branch(project_dir)
 
 
 class SpecTrailerTests(unittest.TestCase):
@@ -46,6 +64,44 @@ class SpecTrailerTests(unittest.TestCase):
             prompt = captured["cmd"][2]
             self.assertIn("Spec: T-042", prompt)
             self.assertNotIn("Spec: T-011", prompt)
+
+
+class BranchHelperTests(unittest.TestCase):
+    def test_switch_branch_checks_out_an_existing_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = _init_repo(project_dir)
+            _run(project_dir, "branch", "existing-feature")
+
+            ok = switch_branch(project_dir, "existing-feature")
+
+            self.assertTrue(ok)
+            self.assertEqual(current_branch(project_dir), "existing-feature")
+            self.assertNotEqual(base, "existing-feature")
+
+    def test_switch_branch_creates_a_new_branch_from_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = _init_repo(project_dir)
+
+            ok = switch_branch(project_dir, "feature/new-thing", base=base)
+
+            self.assertTrue(ok)
+            self.assertEqual(current_branch(project_dir), "feature/new-thing")
+
+            # Idempotent: switching to it again (e.g. a resumed run) doesn't error.
+            ok_again = switch_branch(project_dir, "feature/new-thing", base=base)
+            self.assertTrue(ok_again)
+            self.assertEqual(current_branch(project_dir), "feature/new-thing")
+
+    def test_push_branch_fails_gracefully_with_no_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = _init_repo(project_dir)
+
+            ok = push_branch(project_dir, base)
+
+            self.assertFalse(ok)
 
 
 if __name__ == "__main__":

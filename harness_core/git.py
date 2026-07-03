@@ -67,3 +67,47 @@ def _head(project_dir: Path) -> str:
         ["git", "rev-parse", "HEAD"], cwd=str(project_dir),
         capture_output=True, text=True,
     ).stdout.strip()
+
+
+def current_branch(project_dir: Path) -> str | None:
+    """Name of the currently checked out branch, or None if detached/not a repo."""
+    r = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=str(project_dir), capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        return None
+    name = r.stdout.strip()
+    return name if name and name != "HEAD" else None
+
+
+def _branch_exists(project_dir: Path, branch: str) -> bool:
+    r = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+        cwd=str(project_dir), capture_output=True, text=True,
+    )
+    return r.returncode == 0
+
+
+def switch_branch(project_dir: Path, branch: str, base: str | None = None) -> bool:
+    """Check out `branch`, creating it from `base` (or HEAD) if it doesn't exist.
+
+    Idempotent: a `branch` that already exists locally is just checked out,
+    so calling this twice in a row (e.g. resuming a halted run) doesn't fail
+    on "branch already exists". Returns whether the checkout succeeded.
+    """
+    if _branch_exists(project_dir, branch):
+        cmd = ["git", "checkout", branch]
+    else:
+        cmd = ["git", "checkout", "-b", branch] + ([base] if base else [])
+    r = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def push_branch(project_dir: Path, branch: str, remote: str = "origin") -> bool:
+    """Push `branch` to `remote`, reporting success/failure instead of raising."""
+    r = subprocess.run(
+        ["git", "push", "-u", remote, branch],
+        cwd=str(project_dir), capture_output=True, text=True,
+    )
+    return r.returncode == 0
