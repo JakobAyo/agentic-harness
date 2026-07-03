@@ -68,6 +68,20 @@ class LoadTasksBranchTests(unittest.TestCase):
             task = load_tasks(dir_path)[0]
             self.assertIsNone(task.branch)
 
+    def test_empty_branch_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-task.md", "feat", branch_line='""')
+            task = load_tasks(dir_path)[0]
+            self.assertIsNone(task.branch)
+
+    def test_whitespace_branch_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-task.md", "feat", branch_line='"   "')
+            task = load_tasks(dir_path)[0]
+            self.assertIsNone(task.branch)
+
     def test_consecutive_tasks_share_branch(self):
         with tempfile.TemporaryDirectory() as d:
             dir_path = Path(d)
