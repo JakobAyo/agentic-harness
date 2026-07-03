@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Optional per-task `branch` field: consecutive tasks sharing a `branch:`
+  value are grouped into one feature. The harness checks it out from the
+  run's starting branch (never from a previously finished feature's branch),
+  runs its tasks one at a time through the normal loop, then -- once every
+  task in the group passes -- appends a CHANGELOG `Unreleased` entry, makes
+  one best-effort agent attempt to update README.md, commits, pushes the
+  branch to `origin`, and opens a pull request against the branch it forked
+  from via the `gh` CLI. The harness never merges, approves, or closes the
+  PR, so a human always reviews it; a push or PR-creation failure warns with
+  the manual commands instead of halting the run.
+- End-to-end regression test (`tests/test_feature_branch_workflow.py`)
+  driving a run over a synthetic two-feature task batch against a real
+  temporary git repo, proving the branch/document/push/PR pipeline holds
+  together across more than one feature in a single run.
+
+### Changed
+- README documents the new `branch` task field and the feature-branch
+  workflow it triggers.
+
 ## [0.3.1] - 2026-07-02
 
 ### Changed

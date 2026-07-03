@@ -32,6 +32,7 @@ responsibility per module.
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [Writing tasks](#writing-tasks)
+- [Feature branches](#feature-branches)
 - [Configuration](#configuration)
   - [`.env` and precedence](#env-and-precedence)
   - [Environment variables](#environment-variables)
@@ -279,6 +280,10 @@ Files/patterns the implementer should know about. (Optional.)
   this globally.
 - **`verify`** — per-task gate override. Omit it to use the harness defaults.
   Every listed command must exit `0` for the task to pass.
+- **`branch`** — optional feature-branch name (e.g. `feature/search-box`).
+  Give two or more *consecutive* tasks the same value to group them into one
+  feature branch. See [Feature branches](#feature-branches) for what that
+  triggers.
 - The Markdown body (Goal / Acceptance Criteria / Out of Scope / Implementation
   Notes) is sent to the model verbatim as the task description. The reviewer
   judges **only** the functional sections (Goal / Acceptance Criteria);
@@ -286,6 +291,44 @@ Files/patterns the implementer should know about. (Optional.)
 
 Files named `TEMPLATE.md` and any starting with `_` or `.` are ignored. Duplicate
 task `id`s are an error.
+
+## Feature branches
+
+`branch` is an opt-in, per-task field for grouping related tasks into one
+feature instead of committing each of them straight onto whatever branch the
+run started on. Give two or more **consecutive** tasks in the run the same
+`branch:` value (e.g. `feature/search-box`) and the harness treats them as one
+feature group:
+
+- Before the group's first task runs, the harness checks out `branch`,
+  branching it from the run's **starting** branch — never from a previously
+  finished feature's branch, so features never stack on top of each other.
+  A task with no `branch` never triggers a checkout, so a run with no
+  `branch` fields behaves exactly as before.
+- Each task in the group still goes through the normal implement → verify →
+  review → commit loop, on that branch, one task at a time.
+- Once every task in the group has passed, the harness automatically:
+  1. Appends a bullet per task to CHANGELOG.md's `## [Unreleased]` /
+     `### Added` section (deterministic templating, not an agent call, so
+     this step never gets skipped).
+  2. Makes **one best-effort agent attempt** to bring README.md up to date,
+     only touching it if the feature actually added something
+     documentation-relevant — a no-op is the expected outcome for most
+     features, not a failure.
+  3. Commits whatever changed, pushes `branch` to `origin`, and opens a pull
+     request against the branch the feature was forked from.
+
+Opening the PR is the **last automated action** for a feature — the harness
+never merges, approves, or closes it, so a human always reviews the diff
+before it lands. Feature branching requires the project directory to be a git
+repo with a resolvable current branch; a push or PR-creation failure (no
+remote, `gh` not installed/authenticated, etc.) just prints a warning with the
+manual commands to finish the job yourself and moves on to the next task,
+rather than halting the run.
+
+This only kicks in for tasks that opt in with `branch:` — omit it (as most
+tasks do) and a passed task is committed straight onto the run's starting
+branch, same as before this feature existed.
 
 ## Configuration
 
@@ -500,6 +543,7 @@ harness-engineering/
 ├── tests/                            # stdlib unittest tests
 │   ├── test_claude.py                #   prompt building (conventions + attempt history)
 │   ├── test_environment.py           #   stack detection + gate resolution
+│   ├── test_feature_branch_workflow.py #   end-to-end: two-feature branch/docs/PR run
 │   ├── test_git.py                   #   commit message + Spec trailer
 │   ├── test_review.py                #   acceptance reviewer + panel verdict
 │   ├── test_runner.py                #   the per-task feedback loop
