@@ -11,7 +11,8 @@ from .commands import run_command
 from .config import Settings
 from .docs import update_changelog, update_readme_best_effort
 from .environment import resolve_profile
-from .git import current_branch, git_commit, is_git_repo, switch_branch
+from .git import current_branch, git_commit, is_git_repo, push_branch, switch_branch
+from .pr import build_pr_text, commits_since, open_pull_request
 from .reporter import Reporter
 from .review import review_acceptance
 from .state import State
@@ -141,11 +142,16 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
     return "failed"
 
 
-def _finish_feature_group(branch: str, group_tasks: list[Task],
+def _finish_feature_group(base_branch: str, branch: str, group_tasks: list[Task],
                           settings: Settings, reporter: Reporter) -> None:
-    """Best-effort docs pass once every task in a feature group has passed:
+    """Best-effort docs pass once every task in a feature group has passed,
+    then push the branch and open a pull request against `base_branch`:
     always append a CHANGELOG entry, make one best-effort attempt to update
-    README.md, and commit whatever changed before moving to the next group.
+    README.md, commit whatever changed, push, and open a PR. Opening the PR
+    is the last automated action for this feature -- the harness never
+    merges, approves, or closes it, so a human always reviews it. If the push
+    or PR tooling fails, this warns with the manual commands and returns
+    rather than halting the run.
     """
     log_base = settings.logs_root / "_features" / branch.replace("/", "_") / _now()
     update_changelog(settings.project_dir, group_tasks)
@@ -159,6 +165,26 @@ def _finish_feature_group(branch: str, group_tasks: list[Task],
         settings.claude_bin, log_base / "docs-commit.log", settings.agent_timeout,
     )
     reporter.feature_docs_updated(branch, commit)
+
+    if not push_branch(settings.project_dir, branch):
+        reporter.warn(
+            f"could not push {branch} to origin. Push it and open the PR "
+            f"yourself:\n    git push -u origin {branch}\n"
+            f"    gh pr create --base {base_branch} --head {branch}"
+        )
+        return
+
+    commits = commits_since(settings.project_dir, base_branch, branch)
+    title, body = build_pr_text(branch, group_tasks, commits)
+    ok, result = open_pull_request(settings.project_dir, base_branch, branch, title, body)
+    if ok:
+        reporter.pr_opened(branch, result)
+    else:
+        reporter.warn(
+            f"could not open a pull request for {branch} ({result}). Open it "
+            f"yourself:\n    gh pr create --base {base_branch} --head {branch} "
+            f"--title \"{title}\""
+        )
 
 
 def run_tasks(tasks: list[Task], state: State, settings: Settings,
@@ -200,7 +226,8 @@ def run_tasks(tasks: list[Task], state: State, settings: Settings,
             group_tasks.append(task)
             next_task = tasks[i + 1] if i + 1 < len(tasks) else None
             if next_task is None or next_task.branch != task.branch:
-                _finish_feature_group(task.branch, group_tasks, settings, reporter)
+                _finish_feature_group(base_branch, task.branch, group_tasks,
+                                      settings, reporter)
                 group_tasks = []
 
     state.save()

@@ -399,5 +399,137 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             self.assertFalse((project_dir / "CHANGELOG.md").exists())
 
 
+class FeaturePushAndPRTests(unittest.TestCase):
+    """Once a feature group's docs are committed, `_finish_feature_group`
+    pushes the branch and opens a PR against the base branch, never merging
+    it, and falls back to a warning + manual commands if push or PR creation
+    fails (see task T-005).
+    """
+
+    def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            max_attempts=1,
+            permission_mode="acceptEdits",
+            review_permission_mode="plan",
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=["true"],
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _feature_branch_with_commits(self, project_dir: Path) -> str:
+        base_branch = _init_repo(project_dir)
+        _run_git(project_dir, "checkout", "-q", "-b", "feature/x")
+        (project_dir / "a.txt").write_text("a", encoding="utf-8")
+        _run_git(project_dir, "add", "a.txt")
+        _run_git(project_dir, "commit", "-q", "-m", "T-1 Add A\n\nSpec: T-1")
+        (project_dir / "b.txt").write_text("b", encoding="utf-8")
+        _run_git(project_dir, "add", "b.txt")
+        _run_git(project_dir, "commit", "-q", "-m", "T-2 Add B\n\nSpec: T-2")
+        return base_branch
+
+    def _tasks(self, project_dir: Path) -> list[Task]:
+        return [
+            Task(id="T-1", title="Add A", verify=None, body="",
+                 path=project_dir / "T-1.md", content_hash="h1", branch="feature/x"),
+            Task(id="T-2", title="Add B", verify=None, body="",
+                 path=project_dir / "T-2.md", content_hash="h2", branch="feature/x"),
+        ]
+
+    def test_successful_push_opens_pr_with_commit_derived_title_and_body(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = self._feature_branch_with_commits(project_dir)
+            tasks = self._tasks(project_dir)
+            settings = self._make_settings(project_dir, state_dir)
+            reporter = MagicMock()
+            captured = {}
+
+            def fake_open_pr(project_dir, base, branch, title, body, gh_bin="gh"):
+                captured.update(base=base, branch=branch, title=title, body=body)
+                return True, "https://example.com/pr/1"
+
+            with patch.object(runner, "update_changelog"), \
+                 patch.object(runner, "update_readme_best_effort"), \
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "push_branch", return_value=True) as push_mock, \
+                 patch.object(runner, "open_pull_request", side_effect=fake_open_pr):
+                runner._finish_feature_group(base_branch, "feature/x", tasks, settings, reporter)
+
+            push_mock.assert_called_once_with(project_dir, "feature/x")
+            self.assertEqual(captured["base"], base_branch)
+            self.assertEqual(captured["branch"], "feature/x")
+            self.assertIn("Add A", captured["title"])
+            self.assertIn("Add A", captured["body"])
+            self.assertIn("Add B", captured["body"])
+            self.assertIn("T-1", captured["body"])
+            self.assertIn("T-2", captured["body"])
+            reporter.pr_opened.assert_called_once_with(
+                "feature/x", "https://example.com/pr/1")
+            reporter.warn.assert_not_called()
+
+    def test_pr_creation_failure_warns_with_manual_commands_and_continues(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = self._feature_branch_with_commits(project_dir)
+            tasks = self._tasks(project_dir)
+            settings = self._make_settings(project_dir, state_dir)
+            reporter = MagicMock()
+
+            with patch.object(runner, "update_changelog"), \
+                 patch.object(runner, "update_readme_best_effort"), \
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "push_branch", return_value=True), \
+                 patch.object(runner, "open_pull_request",
+                               return_value=(False, "not authenticated")):
+                # Must not raise -- a PR failure is reported, not fatal.
+                runner._finish_feature_group(base_branch, "feature/x", tasks, settings, reporter)
+
+            reporter.pr_opened.assert_not_called()
+            reporter.warn.assert_called_once()
+            warning = reporter.warn.call_args[0][0]
+            self.assertIn("gh pr create", warning)
+            self.assertIn(base_branch, warning)
+            self.assertIn("feature/x", warning)
+
+    def test_push_failure_warns_with_manual_commands_and_never_calls_pr(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = self._feature_branch_with_commits(project_dir)
+            tasks = self._tasks(project_dir)
+            settings = self._make_settings(project_dir, state_dir)
+            reporter = MagicMock()
+
+            with patch.object(runner, "update_changelog"), \
+                 patch.object(runner, "update_readme_best_effort"), \
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "push_branch", return_value=False), \
+                 patch.object(runner, "open_pull_request") as pr_mock:
+                runner._finish_feature_group(base_branch, "feature/x", tasks, settings, reporter)
+
+            pr_mock.assert_not_called()
+            reporter.warn.assert_called_once()
+            warning = reporter.warn.call_args[0][0]
+            self.assertIn("git push -u origin feature/x", warning)
+
+
 if __name__ == "__main__":
     unittest.main()

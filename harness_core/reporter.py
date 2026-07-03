@@ -208,6 +208,11 @@ class Reporter:
         else:
             self._w(self._c(f"\n{dot} docs unchanged for {branch}", "dim"))
 
+    def pr_opened(self, branch: str, url: str) -> None:
+        dot = self._glyph("●", "*")
+        self._w(self._c(f"{dot} PR opened for {branch}  ", "dim")
+                + self._c(url, "yellow"))
+
     def task_passed(self, task, attempts: int) -> None:
         elapsed = time.monotonic() - self._task_start
         mark = self._c(self._glyph("✓", "[OK]"), "bold", "green")

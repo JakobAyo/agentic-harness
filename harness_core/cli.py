@@ -11,6 +11,7 @@ from . import __version__
 from .config import Settings, env_defaults, load_dotenv
 from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
+from .pr import gh_available
 from .reporter import Reporter
 from .runner import resolve_gates, run_tasks
 from .skills import sync_agent_skills
@@ -213,6 +214,18 @@ def main() -> int:
             print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
                   "Claude Code or pass --claude-bin.", file=sys.stderr)
             return 2
+
+        # Preflight: `gh` should be runnable so a finished feature branch's PR
+        # can open automatically -- but only tasks that actually use branch
+        # grouping need it, so branch-less batches never require gh installed.
+        # Unlike the claude preflight above, this is a warning, not a halt:
+        # T-005 requires the run to keep going (branch still gets pushed) even
+        # when PR tooling is unavailable.
+        if any(t.branch is not None for t in tasks) and not gh_available():
+            reporter.warn(
+                "'gh' CLI not runnable -- feature branches will still be "
+                "pushed, but pull requests won't open automatically. "
+                "Install/authenticate it (gh auth login) to enable that.")
 
         # Deliver bundled skills so the headless agents (cwd=project-dir) can
         # discover and lazy-load them instead of us inlining every methodology.
