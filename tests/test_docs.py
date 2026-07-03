@@ -35,6 +35,21 @@ All notable changes to this project are documented here.
 - Something else.
 """
 
+_UNRELEASED_NO_ADDED_CHANGELOG = """# Changelog
+
+All notable changes to this project are documented here.
+
+## [Unreleased]
+
+### Fixed
+- Something fixed.
+
+## [0.3.0] - 2026-07-02
+
+### Added
+- Something else.
+"""
+
 
 class UpdateChangelogTests(unittest.TestCase):
     def test_creates_unreleased_section_above_latest_dated_version(self):
@@ -77,6 +92,27 @@ class UpdateChangelogTests(unittest.TestCase):
             self.assertEqual(text.count("## [Unreleased]"), 1)
             self.assertIn("- T-1: First feature", text)
             self.assertIn("- T-2: Second feature", text)
+
+    def test_creates_added_subsection_when_unreleased_has_no_added_yet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            (project_dir / "CHANGELOG.md").write_text(
+                _UNRELEASED_NO_ADDED_CHANGELOG, encoding="utf-8")
+
+            update_changelog(project_dir, [_task("T-1", "Add a thing")])
+
+            text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
+            self.assertEqual(text.count("## [Unreleased]"), 1)
+            self.assertIn("### Fixed", text)
+            self.assertIn("### Added", text)
+            self.assertIn("- T-1: Add a thing", text)
+
+            unreleased_idx = text.index("## [Unreleased]")
+            next_version_idx = text.index("## [0.3.0]")
+            added_idx = text.index("### Added")
+            bullet_idx = text.index("- T-1: Add a thing")
+            self.assertTrue(unreleased_idx < added_idx < next_version_idx)
+            self.assertTrue(unreleased_idx < bullet_idx < next_version_idx)
 
     def test_missing_changelog_is_left_absent(self):
         with tempfile.TemporaryDirectory() as tmp:
