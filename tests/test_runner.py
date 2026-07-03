@@ -284,6 +284,62 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             self.assertTrue((project_dir / "T-1.txt").exists())
             self.assertTrue((project_dir / "T-2.txt").exists())
 
+    def test_halt_on_mid_group_failure_stops_further_branch_switches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            tasks = [
+                Task(id="T-1", title="A1", verify=["check-T-1"], body="",
+                     path=project_dir / "T-1.md", content_hash="h1",
+                     branch="feature/a"),
+                Task(id="T-2", title="A2", verify=["check-T-2"], body="",
+                     path=project_dir / "T-2.md", content_hash="h2",
+                     branch="feature/a"),
+                Task(id="T-3", title="A3", verify=["check-T-3"], body="",
+                     path=project_dir / "T-3.md", content_hash="h3",
+                     branch="feature/a"),
+                Task(id="T-4", title="B1", verify=["check-T-4"], body="",
+                     path=project_dir / "T-4.md", content_hash="h4",
+                     branch="feature/b"),
+                Task(id="T-5", title="B2", verify=["check-T-5"], body="",
+                     path=project_dir / "T-5.md", content_hash="h5",
+                     branch="feature/b"),
+            ]
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                return (1, "boom") if cmd == "check-T-2" else (0, "ok")
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
+                 patch.object(runner, "switch_branch") as switch_mock:
+                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+
+            self.assertEqual(exit_code, 1)
+
+            # T-1, before the mid-group failure, ran; nothing scheduled after
+            # T-2 (the halted task) did -- neither the rest of its own group
+            # nor the next feature group.
+            self.assertTrue((project_dir / "T-1.txt").exists())
+            self.assertFalse((project_dir / "T-3.txt").exists())
+            self.assertFalse((project_dir / "T-4.txt").exists())
+            self.assertFalse((project_dir / "T-5.txt").exists())
+
+            # Only entering feature/a switched branches (base, then
+            # feature/a); feature/b, the next group scheduled after the
+            # halted task, was never named in a switch_branch call.
+            switched_branches = [call.args[1] for call in switch_mock.call_args_list]
+            self.assertEqual(switched_branches.count("feature/a"), 1)
+            self.assertNotIn("feature/b", switched_branches)
+            self.assertEqual(switch_mock.call_count, 2)
+
 
 class FeatureCompletionDocsTests(unittest.TestCase):
     """Once every task in a feature group passes, the harness updates
