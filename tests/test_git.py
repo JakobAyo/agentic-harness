@@ -103,6 +103,20 @@ class BranchHelperTests(unittest.TestCase):
 
             self.assertFalse(ok)
 
+    def test_current_branch_returns_none_when_not_a_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(current_branch(Path(tmp)))
+
+    def test_current_branch_returns_none_when_detached(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            sha = _run(project_dir, "rev-parse", "HEAD").stdout.strip()
+
+            _run(project_dir, "checkout", sha)
+
+            self.assertIsNone(current_branch(project_dir))
+
 
 if __name__ == "__main__":
     unittest.main()
