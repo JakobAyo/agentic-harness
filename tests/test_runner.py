@@ -199,7 +199,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
         _run_git(project_dir, "commit", "-q", "-m", message)
         return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
 
-    def test_two_feature_groups_branch_from_base_not_from_each_other(self):
+    def test_features_stack_by_merging_each_group_back_into_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp) / "project"
             project_dir.mkdir()
@@ -227,32 +227,34 @@ class FeatureBranchGroupingTests(unittest.TestCase):
 
             with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit):
                 exit_code = runner.run_tasks(tasks, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
-            # Ends on the second feature's branch.
-            self.assertEqual(current_branch(project_dir), "feature/b")
+            # Each finished feature is merged back into base, so the run ends
+            # on the base branch, not on the last feature's branch.
+            self.assertEqual(current_branch(project_dir), base_branch)
 
-            # feature/a has group A's commits but not group B's.
+            # The base branch now carries every feature's work.
+            for name in ("T-1", "T-2", "T-3", "T-4"):
+                self.assertTrue((project_dir / f"{name}.txt").exists())
+
+            # feature/b was forked from base *after* feature/a merged, so it
+            # builds on top of feature/a -- the whole point of stacking.
+            _run_git(project_dir, "checkout", "-q", "feature/b")
+            for name in ("T-1", "T-2", "T-3", "T-4"):
+                self.assertTrue((project_dir / f"{name}.txt").exists())
+
+            # feature/a, merged before feature/b existed, has only group A.
             _run_git(project_dir, "checkout", "-q", "feature/a")
             self.assertTrue((project_dir / "T-1.txt").exists())
-            self.assertTrue((project_dir / "T-2.txt").exists())
             self.assertFalse((project_dir / "T-3.txt").exists())
-            self.assertFalse((project_dir / "T-4.txt").exists())
 
-            # feature/b was forked from the base branch, not from feature/a:
-            # it has group B's commits but none of group A's.
-            _run_git(project_dir, "checkout", "-q", "feature/b")
-            self.assertTrue((project_dir / "T-3.txt").exists())
-            self.assertTrue((project_dir / "T-4.txt").exists())
-            self.assertFalse((project_dir / "T-1.txt").exists())
-            self.assertFalse((project_dir / "T-2.txt").exists())
-
-            # The base branch itself never picked up any task's changes.
+            # Each merge was --no-ff: base has one merge commit per feature.
             _run_git(project_dir, "checkout", "-q", base_branch)
-            self.assertFalse((project_dir / "T-1.txt").exists())
-            self.assertFalse((project_dir / "T-3.txt").exists())
+            merges = _run_git(project_dir, "rev-list", "--merges", "--count", "HEAD")
+            self.assertEqual(merges.stdout.strip(), "2")
 
     def test_branchless_run_never_switches_branches(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -339,6 +341,35 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             self.assertEqual(switched_branches.count("feature/a"), 1)
             self.assertNotIn("feature/b", switched_branches)
             self.assertEqual(switch_mock.call_count, 2)
+
+    def test_run_halts_when_a_feature_merge_back_fails(self):
+        # A failed merge is fatal: later features fork from base, so a base
+        # missing this feature would corrupt the whole downstream stack.
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            tasks = [
+                Task(id="T-1", title="A1", verify=None, body="",
+                     path=project_dir / "T-1.md", content_hash="h1",
+                     branch="feature/a"),
+            ]
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "update_readme_best_effort"), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
+                 patch.object(runner, "merge_branch", return_value=None):
+                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+
+            self.assertEqual(exit_code, 1)
+            reporter.run_halted.assert_called_once()
 
 
 class FeatureCompletionDocsTests(unittest.TestCase):
@@ -455,11 +486,11 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             self.assertFalse((project_dir / "CHANGELOG.md").exists())
 
 
-class FeaturePushAndPRTests(unittest.TestCase):
+class FeatureMergeBackTests(unittest.TestCase):
     """Once a feature group's docs are committed, `_finish_feature_group`
-    pushes the branch and opens a PR against the base branch, never merging
-    it, and falls back to a warning + manual commands if push or PR creation
-    fails (see task T-005).
+    merges the branch back into the base branch with a `--no-ff` merge commit
+    (so features stack and the graph stays legible), and falls back to a
+    warning + manual commands if the merge fails.
     """
 
     def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
@@ -504,7 +535,7 @@ class FeaturePushAndPRTests(unittest.TestCase):
                  path=project_dir / "T-2.md", content_hash="h2", branch="feature/x"),
         ]
 
-    def test_successful_push_opens_pr_with_commit_derived_title_and_body(self):
+    def test_successful_merge_lands_the_branch_on_base_and_reports_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp) / "project"
             project_dir.mkdir()
@@ -513,32 +544,28 @@ class FeaturePushAndPRTests(unittest.TestCase):
             tasks = self._tasks(project_dir)
             settings = self._make_settings(project_dir, state_dir)
             reporter = MagicMock()
-            captured = {}
-
-            def fake_open_pr(project_dir, base, branch, title, body, gh_bin="gh"):
-                captured.update(base=base, branch=branch, title=title, body=body)
-                return True, "https://example.com/pr/1"
 
             with patch.object(runner, "update_changelog"), \
                  patch.object(runner, "update_readme_best_effort"), \
-                 patch.object(runner, "git_commit", return_value=None), \
-                 patch.object(runner, "push_branch", return_value=True) as push_mock, \
-                 patch.object(runner, "open_pull_request", side_effect=fake_open_pr):
-                runner._finish_feature_group(base_branch, "feature/x", tasks, settings, reporter)
+                 patch.object(runner, "git_commit", return_value=None):
+                ok = runner._finish_feature_group(
+                    base_branch, "feature/x", tasks, settings, reporter)
 
-            push_mock.assert_called_once_with(project_dir, "feature/x")
-            self.assertEqual(captured["base"], base_branch)
-            self.assertEqual(captured["branch"], "feature/x")
-            self.assertIn("Add A", captured["title"])
-            self.assertIn("Add A", captured["body"])
-            self.assertIn("Add B", captured["body"])
-            self.assertIn("T-1", captured["body"])
-            self.assertIn("T-2", captured["body"])
-            reporter.pr_opened.assert_called_once_with(
-                "feature/x", "https://example.com/pr/1")
+            self.assertTrue(ok)
+            # Merge landed on base and left us there.
+            self.assertEqual(current_branch(project_dir), base_branch)
+            self.assertTrue((project_dir / "a.txt").exists())
+            self.assertTrue((project_dir / "b.txt").exists())
+            # --no-ff: HEAD is a merge commit (two parents).
+            parents = _run_git(project_dir, "rev-list", "--parents", "-n", "1", "HEAD")
+            self.assertEqual(len(parents.stdout.split()), 3)
+            reporter.feature_merged.assert_called_once()
+            merged_branch, merged_into = reporter.feature_merged.call_args[0][:2]
+            self.assertEqual(merged_branch, "feature/x")
+            self.assertEqual(merged_into, base_branch)
             reporter.warn.assert_not_called()
 
-    def test_pr_creation_failure_warns_with_manual_commands_and_continues(self):
+    def test_merge_failure_returns_false_and_warns_with_manual_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp) / "project"
             project_dir.mkdir()
@@ -551,40 +578,16 @@ class FeaturePushAndPRTests(unittest.TestCase):
             with patch.object(runner, "update_changelog"), \
                  patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", return_value=None), \
-                 patch.object(runner, "push_branch", return_value=True), \
-                 patch.object(runner, "open_pull_request",
-                               return_value=(False, "not authenticated")):
-                # Must not raise -- a PR failure is reported, not fatal.
-                runner._finish_feature_group(base_branch, "feature/x", tasks, settings, reporter)
+                 patch.object(runner, "merge_branch", return_value=None):
+                ok = runner._finish_feature_group(
+                    base_branch, "feature/x", tasks, settings, reporter)
 
-            reporter.pr_opened.assert_not_called()
+            self.assertFalse(ok)
+            reporter.feature_merged.assert_not_called()
             reporter.warn.assert_called_once()
             warning = reporter.warn.call_args[0][0]
-            self.assertIn("gh pr create", warning)
+            self.assertIn("git merge --no-ff feature/x", warning)
             self.assertIn(base_branch, warning)
-            self.assertIn("feature/x", warning)
-
-    def test_push_failure_warns_with_manual_commands_and_never_calls_pr(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project_dir = Path(tmp) / "project"
-            project_dir.mkdir()
-            state_dir = Path(tmp) / "state"
-            base_branch = self._feature_branch_with_commits(project_dir)
-            tasks = self._tasks(project_dir)
-            settings = self._make_settings(project_dir, state_dir)
-            reporter = MagicMock()
-
-            with patch.object(runner, "update_changelog"), \
-                 patch.object(runner, "update_readme_best_effort"), \
-                 patch.object(runner, "git_commit", return_value=None), \
-                 patch.object(runner, "push_branch", return_value=False), \
-                 patch.object(runner, "open_pull_request") as pr_mock:
-                runner._finish_feature_group(base_branch, "feature/x", tasks, settings, reporter)
-
-            pr_mock.assert_not_called()
-            reporter.warn.assert_called_once()
-            warning = reporter.warn.call_args[0][0]
-            self.assertIn("git push -u origin feature/x", warning)
 
 
 if __name__ == "__main__":

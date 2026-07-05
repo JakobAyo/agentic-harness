@@ -104,10 +104,30 @@ def switch_branch(project_dir: Path, branch: str, base: str | None = None) -> bo
     return r.returncode == 0
 
 
-def push_branch(project_dir: Path, branch: str, remote: str = "origin") -> bool:
-    """Push `branch` to `remote`, reporting success/failure instead of raising."""
-    r = subprocess.run(
-        ["git", "push", "-u", remote, branch],
-        cwd=str(project_dir), capture_output=True, text=True,
-    )
-    return r.returncode == 0
+def merge_branch(project_dir: Path, into_branch: str, feature_branch: str,
+                 message: str | None = None, no_ff: bool = True) -> str | None:
+    """Check out `into_branch` and merge `feature_branch` into it.
+
+    With ``no_ff=True`` (the default) a merge commit is always recorded even
+    when the merge could fast-forward, so the feature's branch topology stays
+    visible in the history graph. An explicit ``message`` is always passed so
+    the merge never blocks on an editor in a headless run.
+
+    Returns the resulting HEAD SHA on success, or None if the checkout or the
+    merge failed. On a merge failure (e.g. a conflict) the half-done merge is
+    aborted so the working tree is left clean for whatever runs next.
+    """
+    if not switch_branch(project_dir, into_branch):
+        return None
+    cmd = ["git", "merge"]
+    if no_ff:
+        cmd.append("--no-ff")
+    if message is not None:
+        cmd += ["-m", message]
+    cmd.append(feature_branch)
+    r = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True)
+    if r.returncode != 0:
+        subprocess.run(["git", "merge", "--abort"], cwd=str(project_dir),
+                       capture_output=True, text=True)
+        return None
+    return _head(project_dir) or None

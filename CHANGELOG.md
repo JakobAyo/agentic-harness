@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Feature branches now **stack**: when every task in a `branch:` group passes,
+  the harness merges that branch back into the run's base branch with a
+  `--no-ff` merge commit instead of pushing it and opening a pull request. Each
+  later feature is forked from the base branch, so landing one there means the
+  next builds on top of it — the fix for task chains where task N+1 depends on
+  task N's code. The `--no-ff` keeps every feature visible as its own branch in
+  the history graph. Merges stay local (no push, no PR); a failed merge now
+  halts the run rather than warning and continuing, since later features fork
+  from an unmerged base.
+
+### Removed
+- The pull-request automation (`harness_core/pr.py`, the `gh` preflight check,
+  and the `push_branch` git helper). Opening PRs is no longer part of the
+  feature-branch workflow.
+
 ## [0.4.0] - 2026-07-04
 
 ### Added

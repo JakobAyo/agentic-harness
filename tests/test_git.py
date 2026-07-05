@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.git import current_branch, git_commit, push_branch, switch_branch
+from harness_core.git import current_branch, git_commit, merge_branch, switch_branch
 
 
 def _fake_run_capped(cmd, **kwargs):
@@ -94,15 +94,6 @@ class BranchHelperTests(unittest.TestCase):
             self.assertTrue(ok_again)
             self.assertEqual(current_branch(project_dir), "feature/new-thing")
 
-    def test_push_branch_fails_gracefully_with_no_remote(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project_dir = Path(tmp)
-            base = _init_repo(project_dir)
-
-            ok = push_branch(project_dir, base)
-
-            self.assertFalse(ok)
-
     def test_current_branch_returns_none_when_not_a_repo(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(current_branch(Path(tmp)))
@@ -116,6 +107,54 @@ class BranchHelperTests(unittest.TestCase):
             _run(project_dir, "checkout", sha)
 
             self.assertIsNone(current_branch(project_dir))
+
+
+class MergeBranchTests(unittest.TestCase):
+    def _feature_with_commit(self, project_dir: Path) -> str:
+        """Init a repo, branch off a feature with one commit; return base name."""
+        base = _init_repo(project_dir)
+        _run(project_dir, "checkout", "-q", "-b", "feature/x")
+        (project_dir / "feature.txt").write_text("x", encoding="utf-8")
+        _run(project_dir, "add", "feature.txt")
+        _run(project_dir, "commit", "-q", "-m", "add feature file")
+        return base
+
+    def test_merge_lands_the_branch_on_base_with_a_no_ff_merge_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = self._feature_with_commit(project_dir)
+
+            sha = merge_branch(project_dir, base, "feature/x")
+
+            # Returns the resulting HEAD and leaves us on the base branch.
+            self.assertIsNotNone(sha)
+            self.assertEqual(current_branch(project_dir), base)
+            # The feature's file landed on base.
+            self.assertTrue((project_dir / "feature.txt").exists())
+            # --no-ff forced a real merge commit: HEAD has two parents.
+            parents = _run(project_dir, "rev-list", "--parents", "-n", "1", "HEAD")
+            self.assertEqual(len(parents.stdout.split()), 3)
+
+    def test_merge_returns_none_and_leaves_tree_clean_on_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = _init_repo(project_dir)
+            # Both branches touch the same line differently -> conflict.
+            conflicted = project_dir / "README.md"
+            _run(project_dir, "checkout", "-q", "-b", "feature/x")
+            conflicted.write_text("feature side\n", encoding="utf-8")
+            _run(project_dir, "commit", "-q", "-am", "feature edit")
+            _run(project_dir, "checkout", "-q", base)
+            conflicted.write_text("base side\n", encoding="utf-8")
+            _run(project_dir, "commit", "-q", "-am", "base edit")
+
+            sha = merge_branch(project_dir, base, "feature/x")
+
+            self.assertIsNone(sha)
+            # The aborted merge left no conflict markers or MERGE_HEAD behind.
+            status = _run(project_dir, "status", "--porcelain").stdout.strip()
+            self.assertEqual(status, "")
+            self.assertFalse((project_dir / ".git" / "MERGE_HEAD").exists())
 
 
 if __name__ == "__main__":

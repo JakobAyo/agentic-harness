@@ -1,13 +1,14 @@
 """Whole-pipeline end-to-end test for the feature-branch workflow (T-006).
 
 Drives `runner.run_tasks` over a synthetic two-feature task batch against a
-real temporary git repo, mocking only the coding/review/PR-tooling boundary
-(`invoke_claude`, `git_commit`'s effect, `push_branch`, `open_pull_request`)
--- the same boundary `tests/test_git.py` and `tests/test_runner.py` mock at,
-rather than faking `claude`/`gh` binaries on disk. This proves the full
-chain -- branch, complete, document, push, open a PR -- holds together across
-more than one feature in a single run, on top of the narrower unit tests in
-`tests/test_runner.py` (T-003/T-004/T-005) and `tests/test_pr.py`.
+real temporary git repo, mocking only the coding boundary (`invoke_claude`,
+`git_commit`'s effect, and the best-effort README agent) -- the same boundary
+`tests/test_git.py` and `tests/test_runner.py` mock at, rather than faking a
+`claude` binary on disk. This proves the full chain -- branch, complete,
+document, merge back into base -- holds together across more than one feature
+in a single run, and that features **stack** (each merges into base before the
+next forks from it), on top of the narrower unit tests in
+`tests/test_runner.py` (T-003/T-004/T-005).
 """
 
 from __future__ import annotations
@@ -56,8 +57,9 @@ def _changelog_unreleased_section(project_dir: Path) -> str:
 
 
 class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
-    """See task T-006: prove the branch -> complete -> document -> push -> PR
-    pipeline holds together across two features in one run."""
+    """See task T-006: prove the branch -> complete -> document -> merge-back
+    pipeline holds together across two features in one run, and that the
+    second feature stacks on top of the first."""
 
     def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
         return Settings(
@@ -101,7 +103,7 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             return None
         return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
 
-    def test_two_feature_run_creates_branches_changelogs_and_pr_attempts(self):
+    def test_two_feature_run_stacks_branches_and_merges_each_into_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp) / "project"
             project_dir.mkdir()
@@ -127,40 +129,32 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            pr_calls: list[dict] = []
-
-            def fake_open_pull_request(project_dir, base, branch, title, body,
-                                       gh_bin="gh"):
-                pr_calls.append({"base": base, "branch": branch})
-                return True, f"https://example.com/pr/{len(pr_calls)}"
-
             with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
-                 patch.object(runner, "update_readme_best_effort"), \
-                 patch.object(runner, "push_branch", return_value=True) as push_mock, \
-                 patch.object(runner, "open_pull_request", side_effect=fake_open_pull_request):
+                 patch.object(runner, "update_readme_best_effort"):
                 exit_code = runner.run_tasks(tasks, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
 
-            # Two separate branches were created off the base branch.
+            # Two separate branches were created, and each finished feature was
+            # merged back into base, so the run ends on the base branch.
             branches = _run_git(project_dir, "branch", "--list").stdout
             self.assertIn("feature/a", branches)
             self.assertIn("feature/b", branches)
+            self.assertEqual(current_branch(project_dir), base_branch)
 
-            # A push + PR attempt was made for each feature.
-            self.assertEqual(
-                push_mock.call_args_list,
-                [((project_dir, "feature/a"),), ((project_dir, "feature/b"),)],
-            )
-            self.assertEqual(len(pr_calls), 2)
-            # The second feature's PR targets the base branch, not feature/a.
-            self.assertEqual(pr_calls[0], {"base": base_branch, "branch": "feature/a"})
-            self.assertEqual(pr_calls[1], {"base": base_branch, "branch": "feature/b"})
+            # The base branch now carries both features' CHANGELOG entries...
+            base_section = _changelog_unreleased_section(project_dir)
+            for entry in ("T-1: Add search box", "T-2: Wire up search results",
+                          "T-3: Add dark mode toggle",
+                          "T-4: Persist dark mode preference"):
+                self.assertIn(entry, base_section)
+            # ...via one --no-ff merge commit per feature.
+            merges = _run_git(project_dir, "rev-list", "--merges", "--count", "HEAD")
+            self.assertEqual(merges.stdout.strip(), "2")
 
-            # Each feature branch has its own "Unreleased" CHANGELOG entry,
-            # and doesn't carry the other feature's entry.
+            # feature/a, merged before feature/b existed, carries only group A.
             _run_git(project_dir, "checkout", "-q", "feature/a")
             section_a = _changelog_unreleased_section(project_dir)
             self.assertIn("T-1: Add search box", section_a)
@@ -168,19 +162,17 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             self.assertNotIn("T-3", section_a)
             self.assertNotIn("T-4", section_a)
 
+            # feature/b was forked from base *after* feature/a landed, so it
+            # stacks on top of it: it carries all four entries and all four
+            # task files, including feature/a's.
             _run_git(project_dir, "checkout", "-q", "feature/b")
             section_b = _changelog_unreleased_section(project_dir)
-            self.assertIn("T-3: Add dark mode toggle", section_b)
-            self.assertIn("T-4: Persist dark mode preference", section_b)
-            self.assertNotIn("T-1", section_b)
-            self.assertNotIn("T-2", section_b)
-
-            # feature/b was branched from the base branch, not from
-            # feature/a: it never picked up feature/a's CHANGELOG entry, and
-            # the base branch itself never picked up either feature's work.
-            _run_git(project_dir, "checkout", "-q", base_branch)
-            base_text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
-            self.assertNotIn("## [Unreleased]", base_text)
+            for entry in ("T-1: Add search box", "T-2: Wire up search results",
+                          "T-3: Add dark mode toggle",
+                          "T-4: Persist dark mode preference"):
+                self.assertIn(entry, section_b)
+            for name in ("T-1", "T-2", "T-3", "T-4"):
+                self.assertTrue((project_dir / f"{name}.txt").exists())
 
 
 if __name__ == "__main__":

@@ -301,10 +301,9 @@ run started on. Give two or more **consecutive** tasks in the run the same
 feature group:
 
 - Before the group's first task runs, the harness checks out `branch`,
-  branching it from the run's **starting** branch — never from a previously
-  finished feature's branch, so features never stack on top of each other.
-  A task with no `branch` never triggers a checkout, so a run with no
-  `branch` fields behaves exactly as before.
+  branching it from the run's **starting** (base) branch. A task with no
+  `branch` never triggers a checkout, so a run with no `branch` fields behaves
+  exactly as before.
 - Each task in the group still goes through the normal implement → verify →
   review → commit loop, on that branch, one task at a time.
 - Once every task in the group has passed, the harness automatically:
@@ -315,16 +314,20 @@ feature group:
      only touching it if the feature actually added something
      documentation-relevant — a no-op is the expected outcome for most
      features, not a failure.
-  3. Commits whatever changed, pushes `branch` to `origin`, and opens a pull
-     request against the branch the feature was forked from.
+  3. Commits whatever changed, then **merges `branch` back into the base
+     branch** with a `--no-ff` merge commit.
 
-Opening the PR is the **last automated action** for a feature — the harness
-never merges, approves, or closes it, so a human always reviews the diff
-before it lands. Feature branching requires the project directory to be a git
-repo with a resolvable current branch; a push or PR-creation failure (no
-remote, `gh` not installed/authenticated, etc.) just prints a warning with the
-manual commands to finish the job yourself and moves on to the next task,
-rather than halting the run.
+Merging back into base is what lets features **stack**: because each feature
+is forked from the base branch, landing one there means the next feature
+builds on top of it — exactly what you want when task N+1 depends on task N's
+code. The `--no-ff` always records a merge commit (even when a fast-forward
+was possible), so each feature stays visible as its own branch in the history
+graph. Feature branching requires the project directory to be a git repo with
+a resolvable current branch. The merge stays **local** — the harness never
+pushes or opens a pull request, so review and `git push` are up to you. A
+failed merge (e.g. a conflict) **halts the run**: since every later feature
+forks from base, continuing on an unmerged base would silently drop this
+feature's work from the whole downstream stack.
 
 This only kicks in for tasks that opt in with `branch:` — omit it (as most
 tasks do) and a passed task is committed straight onto the run's starting
@@ -543,7 +546,7 @@ harness-engineering/
 ├── tests/                            # stdlib unittest tests
 │   ├── test_claude.py                #   prompt building (conventions + attempt history)
 │   ├── test_environment.py           #   stack detection + gate resolution
-│   ├── test_feature_branch_workflow.py #   end-to-end: two-feature branch/docs/PR run
+│   ├── test_feature_branch_workflow.py #   end-to-end: two-feature branch/docs/merge-back run
 │   ├── test_git.py                   #   commit message + Spec trailer
 │   ├── test_review.py                #   acceptance reviewer + panel verdict
 │   ├── test_runner.py                #   the per-task feedback loop

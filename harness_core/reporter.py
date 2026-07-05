@@ -208,10 +208,13 @@ class Reporter:
         else:
             self._w(self._c(f"\n{dot} docs unchanged for {branch}", "dim"))
 
-    def pr_opened(self, branch: str, url: str) -> None:
+    def feature_merged(self, branch: str, into: str, sha: str | None = None) -> None:
         dot = self._glyph("●", "*")
-        self._w(self._c(f"{dot} PR opened for {branch}  ", "dim")
-                + self._c(url, "yellow"))
+        arrow = self._glyph("→", "->")
+        line = self._c(f"{dot} merged {branch} {arrow} {into}  ", "dim")
+        if sha:
+            line += self._c(sha[:12], "yellow")
+        self._w(line)
 
     def task_passed(self, task, attempts: int) -> None:
         elapsed = time.monotonic() - self._task_start
