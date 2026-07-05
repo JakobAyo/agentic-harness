@@ -23,10 +23,6 @@ verify:
   - <build command>
 ---
 
-> The reviewer judges only the **functional** sections (Goal, Acceptance
-> Criteria) below. The **technical** section is advisory context for the
-> implementer, not additional requirements.
-
 ## Goal (functional)
 
 One or two sentences: what to build and why. Be concrete about the observable
