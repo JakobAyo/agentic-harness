@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-07-06
+
 ### Changed
 - Feature branches now **stack**: when every task in a `branch:` group passes,
   the harness merges that branch back into the run's base branch with a
@@ -129,6 +131,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.4.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.1
 [0.4.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.0
 [0.3.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.3.1
 [0.3.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.3.0
