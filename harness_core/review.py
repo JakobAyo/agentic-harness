@@ -11,6 +11,7 @@ The reviewer is read-only: it inspects, it does not edit.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
 
@@ -154,7 +155,7 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
 
     With ``panel_size`` 1 (the default), this runs exactly one reviewer, same
     as before. With a larger panel, that many independent reviewers run
-    sequentially, each steered toward a distinct lens (see LENSES), and the
+    concurrently, each steered toward a distinct lens (see LENSES), and the
     overall verdict is PASS only when a majority of them return PASS.
 
     ``met`` is (True, None) when the panel passes, else (False, feedback) where
@@ -166,18 +167,27 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     whether the panel passed or failed.
     """
     panel_size = max(1, panel_size)
-    verdicts: list[ReviewerVerdict] = []
-    feedbacks: list[str | None] = []
-    for i in range(panel_size):
+
+    def _task(i: int) -> tuple[bool, str | None, str | None, Path]:
         lens = LENSES[i % len(LENSES)] if panel_size > 1 else None
         rlog = log_path if panel_size == 1 else _panel_log_path(log_path, i)
-        ok, feedback = _run_single_reviewer(
-            spec, project_dir, model, bin, driver, rlog,
-            timeout, lens,
-        )
-        verdicts.append(ReviewerVerdict(
-            lens=_lens_label(lens) if lens else None, passed=ok, log_path=rlog))
-        feedbacks.append(feedback)
+        try:
+            ok, fb = _run_single_reviewer(spec, project_dir, model, bin, driver,
+                                          rlog, timeout, lens)
+        except Exception as exc:
+            ok, fb = False, f"(reviewer raised an unexpected exception: {exc})"
+        return ok, fb, _lens_label(lens) if lens else None, rlog
+
+    with ThreadPoolExecutor(max_workers=panel_size) as executor:
+        futures = [executor.submit(_task, i) for i in range(panel_size)]
+
+    # Collect in submission order so verdicts[i] always belongs to reviewer i.
+    verdicts: list[ReviewerVerdict] = []
+    feedbacks: list[str | None] = []
+    for fut in futures:
+        ok, fb, lens_label, rlog = fut.result()
+        verdicts.append(ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog))
+        feedbacks.append(fb)
 
     passes = sum(1 for v in verdicts if v.passed)
     if passes * 2 > panel_size:
