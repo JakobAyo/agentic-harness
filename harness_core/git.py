@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from ._subprocess import run_capped
+from .agent import invoke_agent
 from .config import DEFAULT_AGENT_TIMEOUT
 
 def is_git_repo(project_dir: Path) -> bool:
@@ -56,16 +56,13 @@ def changed_paths(project_dir: Path) -> dict[str, str]:
     return result
 
 
-def git_commit(project_dir: Path, message: str, spec_id: str,
-               claude_bin: str = "claude",
-               log_path: Path | None = None,
+def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
+               bin: str, driver, log_path: Path,
                timeout: int = DEFAULT_AGENT_TIMEOUT) -> str | None:
-    """Hand staging + commit to the git-committer agent.
-
-    The agent's output is captured (not streamed) and, when ``log_path`` is
-    given, written there -- mirroring ``invoke_claude`` so the Reporter stays
-    the only thing the terminal sees. ``spec_id`` is the driving spec's id,
-    appended as a `Spec: <id>` trailer so the commit stays linked to its spec.
+    """Hand staging + commit to the git-committer agent, routed through the
+    same driver as every other agent call so the invocation stays in one
+    place. ``spec_id`` is the driving spec's id, appended as a `Spec: <id>`
+    trailer so the commit stays linked to its spec.
     """
     before = _head(project_dir)
     prompt = (
@@ -73,19 +70,8 @@ def git_commit(project_dir: Path, message: str, spec_id: str,
         f"Append this trailer verbatim to the commit message, as its own "
         f"paragraph after a blank line: Spec: {spec_id}"
     )
-    returncode, out, err, timed_out = run_capped(
-        [claude_bin, "-p", prompt, "--permission-mode", "acceptEdits"],
-        cwd=project_dir, timeout=timeout,
-    )
-    if timed_out:
-        err += f"\n[HARNESS: commit agent killed after {timeout}s]"
-    if log_path is not None:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        log_path.write_text(
-            f"=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{out}\n\n"
-            f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",
-            encoding="utf-8",
-        )
+    invoke_agent(prompt, project_dir, model, access="write", bin=bin,
+                driver=driver, log_path=log_path, timeout=timeout)
     # Only report a SHA if HEAD actually advanced: the agent may make no commit
     # (nothing staged, or it errored), and the unchanged HEAD must not be
     # mistaken for this spec's commit.

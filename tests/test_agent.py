@@ -1,4 +1,4 @@
-"""Unit tests for `harness_core.claude.build_prompt`.
+"""Unit tests for `harness_core.agent.build_prompt` and `invoke_agent`.
 
 Run with:  python -m unittest discover -s tests
 """
@@ -12,7 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.claude import build_prompt, invoke_claude
+from harness_core.agent import build_prompt, invoke_agent
+from harness_core.driver import ClaudeDriver
 from harness_core.specs import Spec
 
 
@@ -93,9 +94,10 @@ class CompositionLoggingTests(unittest.TestCase):
         prompt = build_prompt(_spec(), None)
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "attempt-1.claude.log"
-            with patch("harness_core.claude.run_capped", side_effect=_fake_run_capped):
-                invoke_claude(prompt, Path(tmp), "claude-opus-4-8", "acceptEdits",
-                              "claude", log_path, log_composition=True)
+            with patch("harness_core.agent.run_capped", side_effect=_fake_run_capped):
+                invoke_agent(prompt, Path(tmp), "claude-opus-4-8", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            log_composition=True)
 
             log_text = log_path.read_text(encoding="utf-8")
             match = _COMPOSITION_RE.search(log_text)
@@ -111,9 +113,10 @@ class CompositionLoggingTests(unittest.TestCase):
         prompt = build_prompt(_spec(), history)
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "attempt-2.claude.log"
-            with patch("harness_core.claude.run_capped", side_effect=_fake_run_capped):
-                invoke_claude(prompt, Path(tmp), "claude-opus-4-8", "acceptEdits",
-                              "claude", log_path, log_composition=True)
+            with patch("harness_core.agent.run_capped", side_effect=_fake_run_capped):
+                invoke_agent(prompt, Path(tmp), "claude-opus-4-8", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            log_composition=True)
 
             log_text = log_path.read_text(encoding="utf-8")
             match = _COMPOSITION_RE.search(log_text)
@@ -126,9 +129,9 @@ class CompositionLoggingTests(unittest.TestCase):
         prompt = build_prompt(_spec(), None)
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "review.log"
-            with patch("harness_core.claude.run_capped", side_effect=_fake_run_capped):
-                invoke_claude(prompt, Path(tmp), "claude-opus-4-8", "acceptEdits",
-                              "claude", log_path)
+            with patch("harness_core.agent.run_capped", side_effect=_fake_run_capped):
+                invoke_agent(prompt, Path(tmp), "claude-opus-4-8", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path)
 
             log_text = log_path.read_text(encoding="utf-8")
             self.assertIsNone(_COMPOSITION_RE.search(log_text))

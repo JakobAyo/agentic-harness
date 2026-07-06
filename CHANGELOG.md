@@ -6,9 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-- S-000: Scope reviewer prompts to only the spec sections each agent judges
-
 ## [0.5.0] - 2026-07-06
 
 ### Added

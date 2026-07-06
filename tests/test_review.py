@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.config import DEFAULT_PERMISSION_MODE, DEFAULT_REVIEW_PERMISSION_MODE
+from harness_core.driver import ClaudeDriver
 from harness_core.review import build_review_prompt, review_acceptance
 from harness_core.specs import Spec
 
@@ -48,7 +48,7 @@ def _fake_run_capped_for(verdicts):
     """Build a run_capped side_effect that returns `verdicts` in call order.
 
     Each entry is (ok, result_text); `ok` drives the JSON `is_error` flag so
-    `invoke_claude` reports it regardless of the fake exit code.
+    `invoke_agent` reports it regardless of the fake exit code.
     """
     responses = iter(verdicts)
 
@@ -82,7 +82,7 @@ class BuildReviewPromptTests(unittest.TestCase):
         self.assertIn("IMPL_MARKER", prompt)
 
 
-class ReviewPermissionModeTests(unittest.TestCase):
+class ReviewAccessRoleTests(unittest.TestCase):
     def test_reviewer_command_uses_read_only_mode_not_accept_edits(self):
         spec = Spec(id="S-000", title="dummy", verify=None, body="body",
                     path=Path("/tmp/dummy.md"), content_hash="deadbeef")
@@ -93,18 +93,19 @@ class ReviewPermissionModeTests(unittest.TestCase):
             recorded_cmds.append(cmd)
             return 0, fake_response, "", False
 
-        with patch("harness_core.claude.run_capped", side_effect=fake_run_capped):
+        driver = ClaudeDriver()
+        with patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
             review_acceptance(
                 spec, Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", Path("/tmp/log.txt"),
+                "claude", driver, Path("/tmp/log.txt"),
             )
 
         self.assertEqual(len(recorded_cmds), 1)
         cmd = recorded_cmds[0]
         self.assertIn("--permission-mode", cmd)
         mode_idx = cmd.index("--permission-mode") + 1
-        self.assertEqual(cmd[mode_idx], DEFAULT_REVIEW_PERMISSION_MODE)
-        self.assertNotIn(DEFAULT_PERMISSION_MODE, cmd)
+        self.assertEqual(cmd[mode_idx], driver.permission_modes["read"])
+        self.assertNotIn(driver.permission_modes["write"], cmd)
 
 
 class ReviewPanelMajorityTests(unittest.TestCase):
@@ -114,11 +115,11 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def _run(self, verdicts, panel_size):
-        with patch("harness_core.claude.run_capped",
+        with patch("harness_core.agent.run_capped",
                    side_effect=_fake_run_capped_for(verdicts)):
             return review_acceptance(
                 _SPEC, Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                "claude", ClaudeDriver(), self.log_path,
                 panel_size=panel_size,
             )
 
@@ -179,11 +180,11 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def _run(self, verdicts, panel_size):
-        with patch("harness_core.claude.run_capped",
+        with patch("harness_core.agent.run_capped",
                    side_effect=_fake_run_capped_for(verdicts)):
             return review_acceptance(
                 _SPEC, Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                "claude", ClaudeDriver(), self.log_path,
                 panel_size=panel_size,
             )
 

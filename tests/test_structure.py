@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from harness_core.config import DEFAULT_REVIEW_PERMISSION_MODE
+from harness_core.driver import ClaudeDriver
 from harness_core.specs import Spec
 from harness_core.structure import (
     FilesSection,
@@ -224,21 +224,21 @@ class ReviewStructureTests(unittest.TestCase):
             return 0, raw, "", False
 
         with patch("harness_core.structure.changed_paths", return_value=changeset), \
-             patch("harness_core.claude.run_capped",
+             patch("harness_core.agent.run_capped",
                    side_effect=fake_run_capped) as capped:
             result = review_structure(
                 self._spec(self.body), Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                "claude", ClaudeDriver(), self.log_path,
             )
         return result, capped
 
     def test_no_files_section_passes_without_touching_git_or_agent(self):
         changed = MagicMock()
         with patch("harness_core.structure.changed_paths", changed), \
-             patch("harness_core.claude.run_capped") as capped:
+             patch("harness_core.agent.run_capped") as capped:
             ok, feedback = review_structure(
                 self._spec("## Goal\n\nno files here\n"), Path("/tmp/project"),
-                "claude-opus-4-8", DEFAULT_REVIEW_PERMISSION_MODE, "claude",
+                "claude-opus-4-8", "claude", ClaudeDriver(),
                 self.log_path,
             )
         self.assertTrue(ok)

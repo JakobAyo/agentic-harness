@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .claude import invoke_claude
+from .agent import invoke_agent
 from .config import DEFAULT_AGENT_TIMEOUT
 from .specs import Spec
 
@@ -50,8 +50,8 @@ def update_changelog(project_dir: Path, specs: list[Spec]) -> None:
 
 
 def update_readme_best_effort(project_dir: Path, specs: list[Spec],
-                              coding_model: str, permission_mode: str,
-                              claude_bin: str, log_path: Path,
+                              coding_model: str, bin: str, driver,
+                              log_path: Path,
                               timeout: int = DEFAULT_AGENT_TIMEOUT) -> None:
     """One best-effort agent attempt to bring README.md up to date.
 
@@ -76,5 +76,5 @@ def update_readme_best_effort(project_dir: Path, specs: list[Spec],
         "documenting.\n"
         "- Do NOT run git commands; the harness handles commits."
     )
-    invoke_claude(prompt, project_dir, coding_model, permission_mode,
-                  claude_bin, log_path, timeout)
+    invoke_agent(prompt, project_dir, coding_model, access="write",
+                bin=bin, driver=driver, log_path=log_path, timeout=timeout)

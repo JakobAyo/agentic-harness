@@ -1,8 +1,7 @@
-"""Prompt building + headless Claude Code (`claude -p`) invocation."""
+"""Prompt building + headless agent invocation via the active driver."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from ._subprocess import run_capped
@@ -100,36 +99,24 @@ def build_prompt(spec: Spec, failure_history: list[dict] | None,
     return "\n".join(parts)
 
 
-def invoke_claude(prompt: str, project_dir: Path, model: str,
-                  permission_mode: str, claude_bin: str,
-                  log_path: Path,
-                  timeout: int = DEFAULT_AGENT_TIMEOUT,
-                  log_composition: bool = False) -> tuple[bool, str]:
-    """Run `claude -p` headless. Returns (ok, result_text).
+def invoke_agent(prompt: str, project_dir: Path, model: str, *,
+                 access: str, bin: str, driver, log_path: Path,
+                 timeout: int = DEFAULT_AGENT_TIMEOUT,
+                 log_composition: bool = False) -> tuple[bool, str]:
+    """Run the active driver's headless agent. Returns (ok, result_text).
 
-    `log_composition` prefixes the log with a one-line prompt-composition
-    summary (total vs. failure-history size) -- only meaningful for the coder
-    prompt, which is the only one that grows a failure-history section.
+    `access` is a driver-neutral role ("write" or "read") that the driver
+    maps onto whatever its own CLI uses to express it -- e.g. the claude
+    driver's `--permission-mode`. `log_composition` prefixes the log with a
+    one-line prompt-composition summary (total vs. failure-history size) --
+    only meaningful for the coder prompt, which is the only one that grows a
+    failure-history section.
     """
-    cmd = [
-        claude_bin, "-p", prompt,
-        "--model", model,
-        "--permission-mode", permission_mode,
-        "--output-format", "json",
-    ]
+    cmd = driver.build_cmd(prompt, model, access, bin)
     returncode, raw, err, timed_out = run_capped(cmd, cwd=project_dir, timeout=timeout)
-
-    result_text, is_error = raw, returncode != 0
     if timed_out:
         err += f"\n[HARNESS: agent killed after {timeout}s]"
-        result_text = f"agent exceeded the {timeout}s time limit and was killed"
-    else:
-        try:
-            data = json.loads(raw)
-            result_text = data.get("result", raw)
-            is_error = bool(data.get("is_error", is_error))
-        except (json.JSONDecodeError, AttributeError):
-            pass
+    ok, result_text = driver.parse_result(returncode, raw, timed_out, timeout)
 
     composition_header = f"{_compose_summary(prompt)}\n\n" if log_composition else ""
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,4 +125,4 @@ def invoke_claude(prompt: str, project_dir: Path, model: str,
         f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",
         encoding="utf-8",
     )
-    return (not is_error), result_text
+    return ok, result_text
