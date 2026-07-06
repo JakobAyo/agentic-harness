@@ -20,9 +20,10 @@ into several ordered tasks.
 
 1. **Read the template first.** Open `tasks/TEMPLATE.md` and treat its structure
    as canonical (frontmatter keys + the functional Goal / Acceptance Criteria /
-   Out of Scope sections, plus the technical — advisory Implementation Notes
-   section). The reviewer judges only the functional sections; Implementation
-   Notes is context for the coder, not extra requirements.
+   Out of Scope sections, plus the technical — advisory Files and Implementation
+   Notes sections). The reviewer judges only the functional sections; the Files
+   and Implementation Notes sections are context for the coder, not extra
+   requirements.
 
 2. **Understand the target project.** Tasks describe changes to the *target
    project* the harness edits (the `--project-dir`), in whatever language/stack
@@ -100,6 +101,15 @@ concrete and self-contained.
   task's *behaviour*, not restate the gates.
 - **## Out of Scope** (optional — delete if unused) — explicitly excluded work,
   to keep the agent from wandering.
+- **## Files (technical — advisory)** (optional — delete the heading if unused)
+  — a partial project tree (a `tree`-style code block) of the files the task is
+  expected to touch, so the coder edits the right existing file in place instead
+  of creating a duplicate. Tag changed entries inline at the end of the line with
+  `-- MODIFY`, `-- ADD`, or `-- DELETE`/`-- RENAME`; leave surrounding entries
+  untagged as context. Show only paths you can confirm exist (or genuinely new
+  files); do not invent paths. Advisory only, exactly like Implementation Notes
+  — the reviewer does not treat it as extra requirements, so it guides the coder
+  without risking spurious review failures.
 - **## Implementation Notes (technical — advisory)** (optional — delete the
   heading if unused) — files, modules, patterns, and existing test conventions
   the implementer should know. Advisory only: the reviewer does not judge this
