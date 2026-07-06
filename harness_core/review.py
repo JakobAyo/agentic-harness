@@ -16,9 +16,16 @@ from typing import NamedTuple
 
 from .claude import invoke_claude
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
-from .specs import Spec
+from .specs import Spec, select_sections, split_sections
 
 VERDICT_PREFIX = "VERDICT:"
+
+# The sections the acceptance reviewer actually judges. Acceptance Criteria
+# is required -- without it there is nothing to review -- so its absence
+# falls back to the full spec body rather than risk silently dropping a
+# criterion written under an unrecognised heading.
+_ACCEPTANCE_SECTIONS = ["goal", "acceptance criteria", "out of scope"]
+_ACCEPTANCE_REQUIRED = {"acceptance criteria"}
 
 
 class ReviewerVerdict(NamedTuple):
@@ -48,6 +55,10 @@ def _lens_label(lens: str) -> str:
 
 
 def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
+    body = select_sections(split_sections(spec.body), _ACCEPTANCE_SECTIONS,
+                           required=_ACCEPTANCE_REQUIRED)
+    if body is None:
+        body = spec.body
     parts = [
         "You are an automated code REVIEWER. A separate coding agent has just "
         "finished an attempt at the spec below, and all automated verification "
@@ -55,16 +66,9 @@ def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
         "whether EVERY acceptance criterion in the spec is fully and correctly "
         "satisfied by the current state of the code.",
         "",
-        "Judge only the functional sections (Goal, Acceptance Criteria). Any "
-        "technical or implementation-notes section is advisory context for the "
-        "coder, not an additional requirement -- do not fail a spec for missing "
-        "something that appears only there. (Whether the coder followed the "
-        "`## Files` plan is enforced separately by the structure gate, so you "
-        "need not police file placement here.)",
-        "",
         f"## Spec: {spec.id} — {spec.title}",
         "",
-        spec.body,
+        body,
         "",
         "## How to review",
         "- Use the `acceptance-review` skill for the full methodology, including "

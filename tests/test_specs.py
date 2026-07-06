@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness_core.specs import load_specs, review_required
+from harness_core.specs import load_specs, review_required, select_sections, split_sections
 
 
 def _write_spec(
@@ -111,6 +111,108 @@ class ReviewRequiredTests(unittest.TestCase):
 
     def test_unrecognised_type_defaults_to_review(self):
         self.assertTrue(review_required("urgent"))
+
+
+_FULL_BODY = """\
+## Goal (functional)
+
+GOAL_MARKER text.
+
+## Acceptance Criteria (functional)
+
+- [ ] AC_MARKER one.
+- [ ] AC_MARKER two.
+
+## Out of Scope
+
+- OOS_MARKER.
+
+## Files (technical — enforced by the structure gate)
+
+```text
+src/
+└── a.ts        -- MODIFY   FILES_MARKER
+```
+
+## Implementation Notes (technical — advisory)
+
+IMPL_MARKER details.
+"""
+
+
+class SplitSectionsTests(unittest.TestCase):
+    def test_splits_every_heading_variant_used_by_specs(self):
+        sections = split_sections(_FULL_BODY)
+        self.assertEqual(
+            set(sections.keys()),
+            {"goal", "acceptance criteria", "out of scope", "files",
+             "implementation notes"},
+        )
+
+    def test_each_section_holds_only_its_own_text(self):
+        sections = split_sections(_FULL_BODY)
+        self.assertIn("GOAL_MARKER", sections["goal"])
+        self.assertNotIn("AC_MARKER", sections["goal"])
+
+        self.assertIn("AC_MARKER", sections["acceptance criteria"])
+        self.assertNotIn("OOS_MARKER", sections["acceptance criteria"])
+
+        self.assertIn("OOS_MARKER", sections["out of scope"])
+        self.assertNotIn("FILES_MARKER", sections["out of scope"])
+
+        self.assertIn("FILES_MARKER", sections["files"])
+        self.assertNotIn("IMPL_MARKER", sections["files"])
+
+        self.assertIn("IMPL_MARKER", sections["implementation notes"])
+
+    def test_case_insensitive_and_parenthetical_suffix_is_stripped(self):
+        body = "## GOAL (Functional)\n\nGOAL_MARKER.\n"
+        sections = split_sections(body)
+        self.assertIn("goal", sections)
+        self.assertIn("GOAL_MARKER", sections["goal"])
+
+    def test_old_advisory_files_heading_normalizes_the_same_as_enforced(self):
+        body = "## Files (technical — advisory)\n\nFILES_MARKER.\n"
+        sections = split_sections(body)
+        self.assertIn("files", sections)
+        self.assertIn("FILES_MARKER", sections["files"])
+
+    def test_heading_with_nothing_under_it_is_dropped(self):
+        body = "## Out of Scope\n\n## Files (technical — advisory)\n\nsomething\n"
+        sections = split_sections(body)
+        self.assertNotIn("out of scope", sections)
+        self.assertIn("files", sections)
+
+    def test_body_without_any_heading_yields_no_sections(self):
+        self.assertEqual(split_sections("just prose, no headings at all\n"), {})
+
+
+class SelectSectionsTests(unittest.TestCase):
+    def test_reassembles_wanted_sections_in_order(self):
+        sections = split_sections(_FULL_BODY)
+        result = select_sections(sections, ["goal", "acceptance criteria"])
+        self.assertIn("GOAL_MARKER", result)
+        self.assertIn("AC_MARKER", result)
+        self.assertNotIn("FILES_MARKER", result)
+        self.assertLess(result.index("GOAL_MARKER"), result.index("AC_MARKER"))
+
+    def test_missing_required_name_falls_back_to_none(self):
+        sections = split_sections("## Goal\n\nGOAL_MARKER.\n")
+        result = select_sections(sections, ["goal", "acceptance criteria"],
+                                  required={"acceptance criteria"})
+        self.assertIsNone(result)
+
+    def test_missing_optional_name_is_simply_omitted(self):
+        sections = split_sections("## Acceptance Criteria\n\nAC_MARKER.\n")
+        result = select_sections(sections, ["goal", "acceptance criteria"],
+                                  required={"acceptance criteria"})
+        self.assertIn("AC_MARKER", result)
+        self.assertNotIn("GOAL_MARKER", result)
+
+    def test_nothing_selected_at_all_falls_back_to_none(self):
+        sections = split_sections(_FULL_BODY)
+        result = select_sections(sections, ["nonexistent"])
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":

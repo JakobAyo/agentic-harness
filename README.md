@@ -305,9 +305,14 @@ Files/patterns the implementer should know about. (Optional.)
   feature branch. See [Feature branches](#feature-branches) for what that
   triggers.
 - The Markdown body (Goal / Acceptance Criteria / Out of Scope / Implementation
-  Notes) is sent to the model verbatim as the spec description. The reviewer
-  judges **only** the functional sections (Goal / Acceptance Criteria);
-  Implementation Notes is advisory context, not an extra requirement.
+  Notes) is sent to the coder verbatim as the spec description. The acceptance
+  reviewer and the structure gate each see only the `##` sections they
+  actually judge — Goal / Acceptance Criteria / Out of Scope for the reviewer,
+  Goal / Files for the structure gate — instead of the full body; Implementation
+  Notes is advisory context for the coder, never sent to either reviewer. If a
+  spec's required section (Acceptance Criteria, or Files for the structure
+  gate) isn't found under a recognised heading, the full body is sent instead
+  so a criterion can't silently go unjudged.
 
 Files named `TEMPLATE.md` and any starting with `_` or `.` are ignored. Duplicate
 spec `id`s are an error.

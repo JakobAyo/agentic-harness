@@ -18,6 +18,31 @@ from harness_core.specs import Spec
 _SPEC = Spec(id="S-000", title="dummy", verify=None, body="body",
             path=Path("/tmp/dummy.md"), content_hash="deadbeef")
 
+_FULL_BODY = """\
+## Goal (functional)
+
+GOAL_MARKER text.
+
+## Acceptance Criteria (functional)
+
+- [ ] AC_MARKER one.
+
+## Out of Scope
+
+- OOS_MARKER.
+
+## Files (technical — enforced by the structure gate)
+
+```text
+src/
+└── a.ts        -- MODIFY   FILES_MARKER
+```
+
+## Implementation Notes (technical — advisory)
+
+IMPL_MARKER details.
+"""
+
 
 def _fake_run_capped_for(verdicts):
     """Build a run_capped side_effect that returns `verdicts` in call order.
@@ -36,12 +61,25 @@ def _fake_run_capped_for(verdicts):
 
 
 class BuildReviewPromptTests(unittest.TestCase):
-    def test_prompt_instructs_technical_notes_are_advisory_not_extra_requirements(self):
-        prompt = build_review_prompt(_SPEC)
+    def test_prompt_includes_functional_sections_but_excludes_files_and_notes(self):
+        spec = Spec(id="S-000", title="dummy", verify=None, body=_FULL_BODY,
+                    path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+        prompt = build_review_prompt(spec)
 
-        self.assertIn("functional sections", prompt)
-        self.assertIn("advisory", prompt)
-        self.assertIn("not an additional requirement", prompt)
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("AC_MARKER", prompt)
+        self.assertIn("OOS_MARKER", prompt)
+        self.assertNotIn("FILES_MARKER", prompt)
+        self.assertNotIn("IMPL_MARKER", prompt)
+
+    def test_missing_acceptance_criteria_heading_falls_back_to_full_body(self):
+        body = "## Goal\n\nGOAL_MARKER.\n\n## Implementation Notes\n\nIMPL_MARKER.\n"
+        spec = Spec(id="S-000", title="dummy", verify=None, body=body,
+                    path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+        prompt = build_review_prompt(spec)
+
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("IMPL_MARKER", prompt)
 
 
 class ReviewPermissionModeTests(unittest.TestCase):
