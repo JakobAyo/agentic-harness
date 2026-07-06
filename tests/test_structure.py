@@ -15,6 +15,8 @@ from harness_core.config import DEFAULT_REVIEW_PERMISSION_MODE
 from harness_core.specs import Spec
 from harness_core.structure import (
     FilesSection,
+    StructureReport,
+    build_structure_prompt,
     compare,
     has_enforceable_structure,
     parse_files_section,
@@ -42,6 +44,49 @@ def _body_with_files(tree: str, heading: str = "## Files (technical — enforced
         f"```text\n{tree}\n```\n\n"
         "## Implementation Notes\n\nnotes here\n"
     )
+
+
+_FULL_BODY = """\
+## Goal (functional)
+
+GOAL_MARKER text.
+
+## Acceptance Criteria (functional)
+
+- [ ] AC_MARKER one.
+
+## Files (technical — enforced by the structure gate)
+
+```text
+src/
+└── a.ts        -- MODIFY   FILES_MARKER
+```
+
+## Implementation Notes (technical — advisory)
+
+IMPL_MARKER details.
+"""
+
+
+class BuildStructurePromptTests(unittest.TestCase):
+    def test_prompt_includes_goal_and_files_but_excludes_criteria_and_notes(self):
+        spec = Spec(id="S-1", title="t", verify=None, body=_FULL_BODY,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+        prompt = build_structure_prompt(spec, StructureReport())
+
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("FILES_MARKER", prompt)
+        self.assertNotIn("AC_MARKER", prompt)
+        self.assertNotIn("IMPL_MARKER", prompt)
+
+    def test_missing_files_heading_falls_back_to_full_body(self):
+        body = "## Goal\n\nGOAL_MARKER.\n\n## Implementation Notes\n\nIMPL_MARKER.\n"
+        spec = Spec(id="S-1", title="t", verify=None, body=body,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+        prompt = build_structure_prompt(spec, StructureReport())
+
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("IMPL_MARKER", prompt)
 
 
 class ParseFilesSectionTests(unittest.TestCase):

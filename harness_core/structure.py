@@ -35,9 +35,16 @@ from .claude import invoke_claude
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .git import changed_paths
 from .review import VERDICT_PREFIX, parse_verdict
-from .specs import Spec
+from .specs import Spec, select_sections, split_sections
 
 VALID_TAGS = ("ADD", "MODIFY", "DELETE", "RENAME")
+
+# The sections the structure reviewer actually judges. Files is required --
+# in practice review_structure only ever calls the agent once a `## Files`
+# plan with tags exists, but the fallback still guards against a spec whose
+# heading this splitter fails to recognise.
+_STRUCTURE_SECTIONS = ["goal", "files"]
+_STRUCTURE_REQUIRED = {"files"}
 
 # Characters that make up an ASCII tree's indentation prefix (box-drawing plus
 # spaces). The filename begins at the first character that is none of these.
@@ -237,6 +244,10 @@ def _render_report(report: StructureReport) -> str:
 
 
 def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
+    body = select_sections(split_sections(spec.body), _STRUCTURE_SECTIONS,
+                           required=_STRUCTURE_REQUIRED)
+    if body is None:
+        body = spec.body
     return "\n".join([
         "You are an automated STRUCTURE reviewer. A coding agent has just "
         "finished a spec, and all verification gates (lint/test/build) already "
@@ -262,7 +273,7 @@ def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
         "",
         f"## Spec: {spec.id} — {spec.title}",
         "",
-        spec.body,
+        body,
         "",
         "## Deterministic evidence (already computed from `git` for you)",
         _render_report(report),
