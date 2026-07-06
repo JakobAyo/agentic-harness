@@ -45,15 +45,44 @@ IMPL_MARKER details.
 
 
 def _fake_run_capped_for(verdicts):
-    """Build a run_capped side_effect that returns `verdicts` in call order.
+    """Build a run_capped side_effect that maps responses to reviewers by lens.
 
-    Each entry is (ok, result_text); `ok` drives the JSON `is_error` flag so
-    `invoke_agent` reports it regardless of the fake exit code.
+    Each entry is (ok, result_text); `ok` drives the JSON `is_error` flag.
+    For a panel (len > 1) each entry is keyed to the reviewer by detecting the
+    LENSES label in the prompt embedded in ``cmd`` — safe under concurrent
+    execution where call order is nondeterministic. For a single reviewer
+    (no lens) the sole entry is returned directly.
     """
-    responses = iter(verdicts)
+    from harness_core.review import LENSES
+
+    if len(verdicts) == 1:
+        ok, text = verdicts[0]
+
+        def fake_single(cmd, **kwargs):
+            raw = json.dumps({"result": text, "is_error": not ok})
+            return 0, raw, "", False
+
+        return fake_single
+
+    # reviewer i uses LENSES[i % len(LENSES)]; map label -> (ok, text).
+    lens_map = {
+        LENSES[i % len(LENSES)].split(" -- ", 1)[0].strip(): entry
+        for i, entry in enumerate(verdicts)
+    }
 
     def fake_run_capped(cmd, **kwargs):
-        ok, text = next(responses)
+        # The prompt is the argument after "-p" in cmd.
+        prompt = ""
+        for j, arg in enumerate(cmd):
+            if arg == "-p" and j + 1 < len(cmd):
+                prompt = cmd[j + 1]
+                break
+        for label, (ok, text) in lens_map.items():
+            if label in prompt:
+                raw = json.dumps({"result": text, "is_error": not ok})
+                return 0, raw, "", False
+        # Fallback: no lens matched (should not happen in a well-formed test).
+        ok, text = verdicts[0]
         raw = json.dumps({"result": text, "is_error": not ok})
         return 0, raw, "", False
 
@@ -211,6 +240,74 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertEqual(len(verdicts), 1)
         self.assertIsNone(verdicts[0].lens)
         self.assertEqual(verdicts[0].log_path, self.log_path)
+
+
+class ReviewPanelConcurrencyTests(unittest.TestCase):
+    """Verify that a panel's reviewers run concurrently and results stay ordered."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def test_panel_runs_concurrently(self):
+        """A 3-way barrier that all reviewers must reach would deadlock under
+        sequential execution but completes when reviewers run concurrently."""
+        import threading
+
+        barrier = threading.Barrier(3, timeout=5)
+
+        def fake_barrier_run_capped(cmd, **kwargs):
+            barrier.wait()
+            return 0, json.dumps({"result": "ok\nVERDICT: PASS", "is_error": False}), "", False
+
+        with patch("harness_core.agent.run_capped", side_effect=fake_barrier_run_capped):
+            ok, _, verdicts = review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=3,
+            )
+        self.assertTrue(ok)
+        self.assertEqual(len(verdicts), 3)
+
+    def test_panel_verdicts_stay_in_panel_order_when_reviewers_finish_out_of_order(self):
+        """Reviewer 0 finishes last; verdicts must still be in panel order."""
+        import threading
+
+        r1_done = threading.Event()
+        r2_done = threading.Event()
+
+        def fake_ordered_run_capped(cmd, **kwargs):
+            prompt = ""
+            for j, arg in enumerate(cmd):
+                if arg == "-p" and j + 1 < len(cmd):
+                    prompt = cmd[j + 1]
+                    break
+            if "correctness" in prompt:
+                # r0 waits for r1 and r2 to signal completion first
+                r1_done.wait(timeout=5)
+                r2_done.wait(timeout=5)
+                return (0, json.dumps({"result": "r0-pass\nVERDICT: PASS",
+                                       "is_error": False}), "", False)
+            elif "test quality" in prompt:
+                r1_done.set()
+                return (0, json.dumps({"result": "r1-fail\nVERDICT: FAIL",
+                                       "is_error": False}), "", False)
+            else:  # scope
+                r2_done.set()
+                return (0, json.dumps({"result": "r2-pass\nVERDICT: PASS",
+                                       "is_error": False}), "", False)
+
+        with patch("harness_core.agent.run_capped", side_effect=fake_ordered_run_capped):
+            _, _, verdicts = review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=3,
+            )
+
+        # Despite finishing in order r2, r1, r0 — verdicts stay in panel order.
+        self.assertEqual([v.lens for v in verdicts], ["correctness", "test quality", "scope"])
+        self.assertEqual([v.passed for v in verdicts], [True, False, True])
 
 
 if __name__ == "__main__":
