@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- S-003: Run the acceptance review panel concurrently instead of sequentially
+
 ## [0.5.0] - 2026-07-06
 
 ### Added
