@@ -49,13 +49,34 @@ into several ordered specs.
 
 6. **Write each file** following the format rules below. Then validate.
 
-7. **Validate** by running a dry run (no model calls):
-   ```bash
-   python3 harness.py --specs ./specs --project-dir <project> --dry-run
-   ```
-   or `--list` to see each spec's state. Fix any parse errors (e.g. a
-   "duplicate spec id" error means an id collides). Tell the user the files you
-   created and that they passed the dry run.
+7. **Validate** in two steps.
+
+   a. **Dry run** (no model calls) — parses every file:
+      ```bash
+      python3 harness.py --specs ./specs --project-dir <project> --dry-run
+      ```
+      or `--list` to see each spec's state. Fix any parse errors (e.g. a
+      "duplicate spec id" error means an id collides).
+
+   b. **Check the `## Files` sections** — replays each spec's Files tree on top
+      of the previous specs' and flags cross-spec inconsistencies (a `-- MODIFY`
+      of a file nothing creates, an `-- ADD` of a file that already exists, a
+      `-- RENAME` from a moved path, a context/`(S-NNN)` citation that names a
+      spec which doesn't produce the file):
+      ```bash
+      python3 .claude/skills/create-specs/scripts/check_specs_files.py --specs ./specs
+      ```
+      **Fix every error** — each is a structural contradiction (the script exits
+      non-zero while any remain). Review the **warnings**: in the default lenient
+      mode a reference to a path nothing in the backlog creates is only a warning,
+      since a section-less scaffold spec (or the framework) may provide it —
+      confirm each such file really is produced earlier or exists in the target
+      project, then either add the missing `-- ADD` or leave it. If the target
+      project already exists on disk, pass `--project-dir <project>` to resolve
+      those warnings precisely (unknown references become hard errors).
+
+   Then tell the user the files you created and that they passed the dry run and
+   the Files-section check.
 
 ## Frontmatter — strict format
 
@@ -121,4 +142,10 @@ concrete and self-contained.
 - Each spec is independently commit-able and minimal.
 - `depends_on` and file numbering agree (a dependency has a lower number).
 - No invented file paths; assumptions live in Implementation Notes, phrased as assumptions.
-- The dry run parses every file with no errors and no duplicate ids.
+- Every `-- MODIFY`/`-- DELETE`/`-- RENAME` target and every context entry is a
+  file an *earlier* spec creates (via `-- ADD`/`-- RENAME`) or that the target
+  project already has; `-- ADD` is only for genuinely new files. When a comment
+  says a file comes "from S-NNN", spec S-NNN's own `## Files` section must
+  actually produce it.
+- The dry run parses every file with no errors and no duplicate ids, and
+  `check_specs_files.py` reports zero errors.
