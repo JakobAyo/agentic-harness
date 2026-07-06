@@ -20,6 +20,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `HARNESS_STRUCTURE_GATE=0`. Specs with no `## Files` section, and `chore`
   specs, are unaffected.
 
+### Changed
+- The acceptance review now reports a **per-lens breakdown** when it runs as a
+  panel: instead of a single met/NOT-met line, each reviewer's lens
+  (`correctness`, `test quality`, `scope`) prints its own ✓/✗, the summary line
+  gains an `N/M passed` tally, and every failing lens points at its own
+  reviewer log. A lone (non-panel) reviewer is unchanged. This also fixes the
+  panel failure line, which previously linked to a base log that is never
+  written when a panel runs.
+
 ## [0.4.1] - 2026-07-06
 
 ### Changed

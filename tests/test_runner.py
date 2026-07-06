@@ -117,7 +117,7 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "is_git_repo", return_value=False), \
                  patch.object(runner, "review_acceptance",
-                               return_value=(True, "")) as review_mock:
+                               return_value=(True, "", [])) as review_mock:
                 status = runner.process_spec(spec, ["true"], state, settings, reporter)
 
             self.assertEqual(status, "passed")
@@ -196,7 +196,7 @@ class StructureGateTests(unittest.TestCase):
                  patch.object(runner, "review_structure",
                                return_value=structure_ret) as struct_mock, \
                  patch.object(runner, "review_acceptance",
-                               return_value=(True, "")) as review_mock, \
+                               return_value=(True, "", [])) as review_mock, \
                  patch.object(runner, "git_commit", return_value="abc123def456"):
                 status = runner.process_spec(spec, ["true"], state, settings, reporter)
             return status, struct_mock, review_mock

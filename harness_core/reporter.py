@@ -173,21 +173,51 @@ class Reporter:
             self._w(f"     {mark} {self._c(cmd, 'red')}  {dur} "
                     f"(exit {code}) {arrow} {log_path}")
 
-    def review_start(self, model: str) -> None:
+    def review_start(self, model: str, panel_size: int = 1) -> None:
         mark = self._glyph("◆", "*")
-        self._w(self._c(f"     {mark} acceptance review", "magenta")
+        line = (self._c(f"     {mark} acceptance review", "magenta")
                 + self._c(f" · {model}", "dim"))
+        if panel_size > 1:
+            line += self._c(f" · panel of {panel_size}", "dim")
+        self._w(line)
 
-    def review_result(self, met: bool, elapsed: float, log_path) -> None:
-        dur = self._c(f"({_fmt_dur(elapsed)})", "dim")
+    def review_panel(self, verdicts) -> None:
+        """Per-lens ✓/✗ lines for a multi-reviewer panel, nested under the
+        review header. No-op for a lone reviewer (nothing with a distinct lens
+        to break down); failing lenses point at their own reviewer log.
+        """
+        lensed = [v for v in verdicts if v.lens]
+        if len(lensed) < 2:
+            return
+        for v in lensed:
+            if v.passed:
+                mark = self._c(self._glyph("✓", "ok"), "green")
+                self._w(f"       {mark} {v.lens}")
+            else:
+                mark = self._c(self._glyph("✗", "X"), "red")
+                arrow = self._glyph("→", "->")
+                self._w(f"       {mark} {self._c(v.lens, 'red')}  {arrow} {v.log_path}")
+
+    def review_result(self, met: bool, elapsed: float, log_path, verdicts=None) -> None:
+        verdicts = verdicts or []
+        is_panel = sum(1 for v in verdicts if v.lens) >= 2
+        detail = _fmt_dur(elapsed)
+        if is_panel:
+            passed = sum(1 for v in verdicts if v.passed)
+            detail += f" · {passed}/{len(verdicts)} passed"
+        dur = self._c(f"({detail})", "dim")
         if met:
             mark = self._c(self._glyph("✓", "ok"), "green")
             self._w(f"     {mark} acceptance criteria met  {dur}")
         else:
             mark = self._c(self._glyph("✗", "X"), "red")
-            arrow = self._glyph("→", "->")
-            self._w(f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  "
-                    f"{dur} {arrow} {log_path}")
+            line = f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  {dur}"
+            # A panel's failing lenses already carry their own logs above; only
+            # a lone reviewer needs the summary line to point at its log.
+            if not is_panel:
+                arrow = self._glyph("→", "->")
+                line += f" {arrow} {log_path}"
+            self._w(line)
 
     def structure_start(self, model: str) -> None:
         mark = self._glyph("◆", "*")

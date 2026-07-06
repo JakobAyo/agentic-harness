@@ -123,15 +123,17 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         review_ok: bool | None = None
         if verify_ok and settings.review_enabled and review_required(spec.type):
             rlog = log_base / f"attempt-{attempt}.review.log"
-            reporter.review_start(settings.review_model)
+            reporter.review_start(settings.review_model, settings.review_panel)
             t0 = time.monotonic()
-            review_ok, findings = review_acceptance(
+            review_ok, findings, verdicts = review_acceptance(
                 spec, settings.project_dir, settings.review_model,
                 settings.review_permission_mode, settings.claude_bin, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
                 settings.review_panel,
             )
-            reporter.review_result(review_ok, time.monotonic() - t0, rlog)
+            elapsed = time.monotonic() - t0
+            reporter.review_panel(verdicts)
+            reporter.review_result(review_ok, elapsed, rlog, verdicts)
             if not review_ok:
                 verify_ok = False
                 failure_report = (

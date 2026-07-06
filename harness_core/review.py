@@ -12,12 +12,19 @@ The reviewer is read-only: it inspects, it does not edit.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import NamedTuple
 
 from .claude import invoke_claude
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .specs import Spec
 
 VERDICT_PREFIX = "VERDICT:"
+
+
+class ReviewerVerdict(NamedTuple):
+    lens: str | None
+    passed: bool
+    log_path: Path
 
 # Distinct lenses for a multi-reviewer panel (see review_acceptance's
 # panel_size). Each steers a reviewer toward one class of problem, so a panel
@@ -34,6 +41,10 @@ LENSES = [
     "narrowed requirements, loosened lint/type configs) that dodge a "
     "requirement?",
 ]
+
+
+def _lens_label(lens: str) -> str:
+    return lens.split(" -- ", 1)[0].strip()
 
 
 def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
@@ -133,38 +144,47 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
                       permission_mode: str, claude_bin: str, log_path: Path,
                       max_chars: int = MAX_FAILURE_CHARS,
                       timeout: int = DEFAULT_AGENT_TIMEOUT,
-                      panel_size: int = 1) -> tuple[bool, str | None]:
-    """Run the acceptance reviewer(s). Returns (met, feedback).
+                      panel_size: int = 1,
+                      ) -> tuple[bool, str | None, list[ReviewerVerdict]]:
+    """Run the acceptance reviewer(s). Returns (met, feedback, verdicts).
 
     With ``panel_size`` 1 (the default), this runs exactly one reviewer, same
     as before. With a larger panel, that many independent reviewers run
     sequentially, each steered toward a distinct lens (see LENSES), and the
     overall verdict is PASS only when a majority of them return PASS.
 
-    (True, None) when the panel passes. Otherwise (False, feedback) where
-    feedback aggregates the dissenting (FAIL) reviewers' findings, truncated
-    to the same budget used for gate failures, ready to feed back to the
-    coder.
+    ``met`` is (True, None) when the panel passes, else (False, feedback) where
+    feedback aggregates the dissenting (FAIL) reviewers' findings, truncated to
+    the same budget used for gate failures, ready to feed back to the coder.
+
+    ``verdicts`` is one :class:`ReviewerVerdict` per reviewer, in panel order,
+    for the reporter to break down which lens passed or failed. It is returned
+    whether the panel passed or failed.
     """
     panel_size = max(1, panel_size)
-    results = []
+    verdicts: list[ReviewerVerdict] = []
+    feedbacks: list[str | None] = []
     for i in range(panel_size):
         lens = LENSES[i % len(LENSES)] if panel_size > 1 else None
         rlog = log_path if panel_size == 1 else _panel_log_path(log_path, i)
-        results.append(_run_single_reviewer(
+        ok, feedback = _run_single_reviewer(
             spec, project_dir, model, permission_mode, claude_bin, rlog,
             timeout, lens,
-        ))
+        )
+        verdicts.append(ReviewerVerdict(
+            lens=_lens_label(lens) if lens else None, passed=ok, log_path=rlog))
+        feedbacks.append(feedback)
 
-    passes = sum(1 for ok, _ in results if ok)
+    passes = sum(1 for v in verdicts if v.passed)
     if passes * 2 > panel_size:
-        return True, None
+        return True, None, verdicts
 
-    dissenting = [(i, feedback) for i, (ok, feedback) in enumerate(results) if not ok]
+    dissenting = [(i, v, fb) for i, (v, fb) in enumerate(zip(verdicts, feedbacks))
+                  if not v.passed]
     if panel_size == 1:
-        return False, (dissenting[0][1] or "")[-max_chars:]
+        return False, (dissenting[0][2] or "")[-max_chars:], verdicts
 
     aggregated = "\n\n".join(
-        f"### Reviewer {i + 1}\n{feedback or ''}" for i, feedback in dissenting
+        f"### Reviewer {i + 1} ({v.lens})\n{fb or ''}" for i, v, fb in dissenting
     )
-    return False, aggregated[-max_chars:]
+    return False, aggregated[-max_chars:], verdicts
