@@ -1,7 +1,7 @@
 """Whole-pipeline end-to-end test for the feature-branch workflow (S-006).
 
 Drives `runner.run_specs` over a synthetic two-feature spec batch against a
-real temporary git repo, mocking only the coding boundary (`invoke_claude`,
+real temporary git repo, mocking only the coding boundary (`invoke_agent`,
 `git_commit`'s effect, and the best-effort README agent) -- the same boundary
 `tests/test_git.py` and `tests/test_runner.py` mock at, rather than faking a
 `claude` binary on disk. This proves the full chain -- branch, complete,
@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 
 from harness_core import runner
 from harness_core.config import Settings
+from harness_core.driver import ClaudeDriver
 from harness_core.git import current_branch
 from harness_core.state import State
 from harness_core.specs import Spec
@@ -73,8 +74,7 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             review_panel=1,
             structure_gate_enabled=False,
             max_attempts=1,
-            permission_mode="acceptEdits",
-            review_permission_mode="plan",
+            driver=ClaudeDriver(),
             claude_bin="claude",
             package_manager="auto",
             stack="auto",
@@ -85,8 +85,8 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             gate_timeout=60,
         )
 
-    def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
-                            claude_bin, log_path, timeout, log_composition=False):
+    def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
+                           driver, log_path, timeout, log_composition=False):
         # Only the coder prompt carries a "## Spec: <id>" marker; the
         # best-effort README prompt built by `docs.py` doesn't, so it's a
         # harmless no-op here -- this test only asserts on the CHANGELOG.
@@ -96,8 +96,8 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
                 match.group(1), encoding="utf-8")
         return True, ""
 
-    def _fake_git_commit(self, project_dir, message, spec_id, claude_bin="claude",
-                         log_path=None, timeout=60):
+    def _fake_git_commit(self, project_dir, message, spec_id, model="model",
+                         bin="claude", driver=None, log_path=None, timeout=60):
         _run_git(project_dir, "add", "-A")
         r = _run_git(project_dir, "commit", "-q", "-m", message)
         if r.returncode != 0:
@@ -130,7 +130,7 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "update_readme_best_effort"):

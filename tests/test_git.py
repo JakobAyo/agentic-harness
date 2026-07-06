@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from harness_core.driver import ClaudeDriver
 from harness_core.git import (
     changed_paths,
     current_branch,
@@ -50,8 +51,9 @@ class SpecTrailerTests(unittest.TestCase):
                 captured["cmd"] = cmd
                 return 0, "committed", "", False
 
-            with patch("harness_core.git.run_capped", side_effect=fake_run_capped):
-                git_commit(Path(tmp), "S-011 Record the driving spec id", "S-011")
+            with patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
+                git_commit(Path(tmp), "S-011 Record the driving spec id", "S-011",
+                          "model", "claude", ClaudeDriver(), Path(tmp) / "log.txt")
 
             prompt = captured["cmd"][2]
             self.assertIn("Spec: S-011", prompt)
@@ -64,8 +66,9 @@ class SpecTrailerTests(unittest.TestCase):
                 captured["cmd"] = cmd
                 return 0, "committed", "", False
 
-            with patch("harness_core.git.run_capped", side_effect=fake_run_capped):
-                git_commit(Path(tmp), "some message", "S-042")
+            with patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
+                git_commit(Path(tmp), "some message", "S-042",
+                          "model", "claude", ClaudeDriver(), Path(tmp) / "log.txt")
 
             prompt = captured["cmd"][2]
             self.assertIn("Spec: S-042", prompt)

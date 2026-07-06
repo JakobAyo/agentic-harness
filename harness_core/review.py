@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import NamedTuple
 
-from .claude import invoke_claude
+from .agent import invoke_agent
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .specs import Spec
 
@@ -110,7 +110,7 @@ def parse_verdict(text: str) -> bool | None:
 
 
 def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
-                         permission_mode: str, claude_bin: str, log_path: Path,
+                         bin: str, driver, log_path: Path,
                          timeout: int, lens: str | None) -> tuple[bool, str | None]:
     """Run one reviewer. Returns (met, feedback), feedback untruncated.
 
@@ -118,9 +118,9 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     met" -- the conservative choice keeps a spec from passing on an
     ambiguous review.
     """
-    ok, result_text = invoke_claude(
-        build_review_prompt(spec, lens), project_dir, model, permission_mode,
-        claude_bin, log_path, timeout,
+    ok, result_text = invoke_agent(
+        build_review_prompt(spec, lens), project_dir, model,
+        access="read", bin=bin, driver=driver, log_path=log_path, timeout=timeout,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:
@@ -141,7 +141,7 @@ def _panel_log_path(log_path: Path, index: int) -> Path:
 
 
 def review_acceptance(spec: Spec, project_dir: Path, model: str,
-                      permission_mode: str, claude_bin: str, log_path: Path,
+                      bin: str, driver, log_path: Path,
                       max_chars: int = MAX_FAILURE_CHARS,
                       timeout: int = DEFAULT_AGENT_TIMEOUT,
                       panel_size: int = 1,
@@ -168,7 +168,7 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
         lens = LENSES[i % len(LENSES)] if panel_size > 1 else None
         rlog = log_path if panel_size == 1 else _panel_log_path(log_path, i)
         ok, feedback = _run_single_reviewer(
-            spec, project_dir, model, permission_mode, claude_bin, rlog,
+            spec, project_dir, model, bin, driver, rlog,
             timeout, lens,
         )
         verdicts.append(ReviewerVerdict(

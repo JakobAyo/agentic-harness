@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Settings, env_defaults, load_dotenv
+from .driver import get_driver
 from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
@@ -69,6 +70,9 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     help="Run even if the project's git tree has uncommitted changes "
                          "(otherwise the harness refuses, since the first spec's commit "
                          "would sweep them up).")
+    ap.add_argument("--driver", default=defaults["driver"],
+                    help="Backend that invokes the coding agent (HARNESS_DRIVER; "
+                         "default: claude).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode for the coder (HARNESS_PERMISSION_MODE).")
     ap.add_argument("--review-permission-mode", default=defaults["review_permission_mode"],
@@ -108,6 +112,11 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     project_dir = Path(args.project_dir).resolve()
     state_dir = (Path(args.state_dir).resolve() if args.state_dir
                  else project_dir / ".harness")
+    driver_cls = get_driver(args.driver)
+    driver = driver_cls(permission_modes={
+        "write": args.permission_mode,
+        "read": args.review_permission_mode,
+    })
     return Settings(
         specs=Path(args.specs).resolve(),
         project_dir=project_dir,
@@ -119,8 +128,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         review_panel=args.review_panel,
         structure_gate_enabled=args.structure_gate,
         max_attempts=args.max_attempts,
-        permission_mode=args.permission_mode,
-        review_permission_mode=args.review_permission_mode,
+        driver=driver,
         claude_bin=args.claude_bin,
         package_manager=args.package_manager,
         stack=args.stack,
@@ -150,7 +158,11 @@ def cmd_dry_run(specs: list[Spec], state: State, settings: Settings,
 
 def main() -> int:
     load_dotenv()
-    defaults = env_defaults()
+    try:
+        defaults = env_defaults()
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     args = build_parser(defaults).parse_args()
 
     if not args.specs:
@@ -162,7 +174,11 @@ def main() -> int:
     if args.verify is None:
         args.verify = defaults["verify"]
 
-    settings = settings_from_args(args)
+    try:
+        settings = settings_from_args(args)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
     try:
         specs = load_specs(settings.specs)
@@ -223,7 +239,7 @@ def main() -> int:
 
         # Deliver bundled skills so the headless agents (cwd=project-dir) can
         # discover and lazy-load them instead of us inlining every methodology.
-        synced = sync_agent_skills(settings.project_dir)
+        synced = sync_agent_skills(settings.project_dir, settings.driver.skills_dir_name)
         if synced:
             reporter.skills_synced(synced)
 

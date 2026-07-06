@@ -14,19 +14,17 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .driver import ClaudeDriver, get_driver
+
 # --------------------------------------------------------------------------- #
 # Built-in defaults
 # --------------------------------------------------------------------------- #
 
-DEFAULT_MODEL = "claude-opus-4-8"  # used by the acceptance-criteria review agent
-DEFAULT_CODING_MODEL = "claude-sonnet-4-6"
+DEFAULT_DRIVER = "claude"  # backend that invokes the coding agent (see .driver)
 DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_REVIEW = True  # run the acceptance-criteria review agent after gates pass
 DEFAULT_REVIEW_PANEL = 1  # number of independent reviewers; 1 == today's single-reviewer behaviour
 DEFAULT_STRUCTURE_GATE = True  # enforce the spec's `## Files` plan after gates pass
-DEFAULT_PERMISSION_MODE = "acceptEdits"
-DEFAULT_REVIEW_PERMISSION_MODE = "plan"  # read-only mode; the reviewer must not edit
-DEFAULT_CLAUDE_BIN = "claude"
 DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
 DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
 DEFAULT_MIN_COVERAGE = 0          # 0 == off; positive N adds a coverage-fail gate
@@ -120,22 +118,31 @@ def parse_verify(val) -> list | None:
 
 
 def env_defaults() -> dict:
-    """Resolve every env-overridable default (call after load_dotenv)."""
+    """Resolve every env-overridable default (call after load_dotenv).
+
+    `HARNESS_DRIVER` is resolved first since it decides the fallback defaults
+    for the model/bin knobs below -- an unknown driver name fails fast here
+    (see `.driver.get_driver`) rather than silently falling back to `claude`.
+    """
+    driver_name = env_str("HARNESS_DRIVER", DEFAULT_DRIVER)
+    drv = get_driver(driver_name)
     return {
         "specs": env_str("HARNESS_SPECS", None),
         "project_dir": env_str("HARNESS_PROJECT_DIR", DEFAULT_PROJECT_DIR),
         "state_dir": env_str("HARNESS_STATE_DIR", None),
-        "model": env_str("HARNESS_MODEL", DEFAULT_MODEL),
-        "coding_model": env_str("HARNESS_CODING_MODEL", DEFAULT_CODING_MODEL),
+        "driver": driver_name,
+        "model": env_str("HARNESS_MODEL", drv.default_review_model),
+        "coding_model": env_str("HARNESS_CODING_MODEL", drv.default_coding_model),
         "review": env_bool("HARNESS_REVIEW", DEFAULT_REVIEW),
         # A panel smaller than 1 is nonsensical; clamp it to the single-reviewer floor.
         "review_panel": max(1, env_int("HARNESS_REVIEW_PANEL", DEFAULT_REVIEW_PANEL)),
         "structure_gate": env_bool("HARNESS_STRUCTURE_GATE", DEFAULT_STRUCTURE_GATE),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
-        "permission_mode": env_str("HARNESS_PERMISSION_MODE", DEFAULT_PERMISSION_MODE),
+        "permission_mode": env_str("HARNESS_PERMISSION_MODE",
+                                   drv.default_permission_modes["write"]),
         "review_permission_mode": env_str("HARNESS_REVIEW_PERMISSION_MODE",
-                                          DEFAULT_REVIEW_PERMISSION_MODE),
-        "claude_bin": env_str("HARNESS_CLAUDE_BIN", DEFAULT_CLAUDE_BIN),
+                                          drv.default_permission_modes["read"]),
+        "claude_bin": env_str("HARNESS_CLAUDE_BIN", drv.default_bin),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
         "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
         # Negative values are nonsensical thresholds; treat them as off, same
@@ -168,8 +175,7 @@ class Settings:
     review_panel: int
     structure_gate_enabled: bool
     max_attempts: int
-    permission_mode: str
-    review_permission_mode: str
+    driver: ClaudeDriver
     claude_bin: str
     package_manager: str
     stack: str

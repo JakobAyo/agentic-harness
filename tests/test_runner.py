@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from harness_core import runner
 from harness_core.config import Settings
+from harness_core.driver import ClaudeDriver
 from harness_core.git import current_branch
 from harness_core.state import State
 from harness_core.specs import Spec
@@ -90,8 +91,7 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             review_panel=1,
             structure_gate_enabled=False,
             max_attempts=1,
-            permission_mode="acceptEdits",
-            review_permission_mode="plan",
+            driver=ClaudeDriver(),
             claude_bin="claude",
             package_manager="auto",
             stack="auto",
@@ -113,7 +113,7 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", return_value=(True, "")), \
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "is_git_repo", return_value=False), \
                  patch.object(runner, "review_acceptance",
@@ -163,8 +163,7 @@ class StructureGateTests(unittest.TestCase):
             review_panel=1,
             structure_gate_enabled=structure_enabled,
             max_attempts=1,
-            permission_mode="acceptEdits",
-            review_permission_mode="plan",
+            driver=ClaudeDriver(),
             claude_bin="claude",
             package_manager="auto",
             stack="auto",
@@ -188,7 +187,7 @@ class StructureGateTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", return_value=(True, "")), \
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "is_git_repo", return_value=True), \
                  patch.object(runner, "has_enforceable_structure",
@@ -269,8 +268,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             review_panel=1,
             structure_gate_enabled=False,
             max_attempts=1,
-            permission_mode="acceptEdits",
-            review_permission_mode="plan",
+            driver=ClaudeDriver(),
             claude_bin="claude",
             package_manager="auto",
             stack="auto",
@@ -281,14 +279,14 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             gate_timeout=60,
         )
 
-    def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
-                            claude_bin, log_path, timeout, log_composition=False):
+    def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
+                           driver, log_path, timeout, log_composition=False):
         spec_id = re.search(r"## Spec: (\S+)", prompt).group(1)
         (project_dir / f"{spec_id}.txt").write_text(spec_id, encoding="utf-8")
         return True, ""
 
-    def _fake_git_commit(self, project_dir, message, spec_id, claude_bin="claude",
-                         log_path=None, timeout=60):
+    def _fake_git_commit(self, project_dir, message, spec_id, model="model",
+                         bin="claude", driver=None, log_path=None, timeout=60):
         _run_git(project_dir, "add", "-A")
         _run_git(project_dir, "commit", "-q", "-m", message)
         return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
@@ -319,7 +317,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit):
@@ -368,7 +366,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "switch_branch") as switch_mock:
@@ -412,7 +410,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", side_effect=fake_run_command), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "switch_branch") as switch_mock:
@@ -455,7 +453,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
@@ -484,8 +482,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             review_panel=1,
             structure_gate_enabled=False,
             max_attempts=1,
-            permission_mode="acceptEdits",
-            review_permission_mode="plan",
+            driver=ClaudeDriver(),
             claude_bin="claude",
             package_manager="auto",
             stack="auto",
@@ -496,15 +493,15 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             gate_timeout=60,
         )
 
-    def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
-                            claude_bin, log_path, timeout, log_composition=False):
+    def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
+                           driver, log_path, timeout, log_composition=False):
         match = re.search(r"## Spec: (\S+)", prompt)
         if match:
             (project_dir / f"{match.group(1)}.txt").write_text(match.group(1), encoding="utf-8")
         return True, ""
 
-    def _fake_git_commit(self, project_dir, message, spec_id, claude_bin="claude",
-                         log_path=None, timeout=60):
+    def _fake_git_commit(self, project_dir, message, spec_id, model="model",
+                         bin="claude", driver=None, log_path=None, timeout=60):
         _run_git(project_dir, "add", "-A")
         r = _run_git(project_dir, "commit", "-q", "-m", message)
         if r.returncode != 0:
@@ -537,7 +534,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "update_changelog") as changelog_mock, \
@@ -568,7 +565,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             state = State.load(settings.state_path)
             reporter = MagicMock()
 
-            with patch.object(runner, "invoke_claude", side_effect=self._fake_invoke_claude), \
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "update_changelog") as changelog_mock, \
@@ -600,8 +597,7 @@ class FeatureMergeBackTests(unittest.TestCase):
             review_panel=1,
             structure_gate_enabled=False,
             max_attempts=1,
-            permission_mode="acceptEdits",
-            review_permission_mode="plan",
+            driver=ClaudeDriver(),
             claude_bin="claude",
             package_manager="auto",
             stack="auto",

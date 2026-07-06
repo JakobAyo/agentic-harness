@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from harness_core.docs import update_changelog, update_readme_best_effort
+from harness_core.driver import ClaudeDriver
 from harness_core.specs import Spec
 
 
@@ -127,10 +128,10 @@ class UpdateReadmeBestEffortTests(unittest.TestCase):
     def test_delegates_to_the_coding_agent_exactly_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp)
-            with patch("harness_core.docs.invoke_claude", return_value=(True, "")) as mock_invoke:
+            with patch("harness_core.docs.invoke_agent", return_value=(True, "")) as mock_invoke:
                 update_readme_best_effort(
                     project_dir, [_spec("S-1", "Add a thing")],
-                    "coding-model", "acceptEdits", "claude",
+                    "coding-model", "claude", ClaudeDriver(),
                     Path(tmp) / "readme.log", 60,
                 )
 
@@ -142,10 +143,10 @@ class UpdateReadmeBestEffortTests(unittest.TestCase):
     def test_a_claude_error_is_not_raised_as_a_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp)
-            with patch("harness_core.docs.invoke_claude", return_value=(False, "boom")):
+            with patch("harness_core.docs.invoke_agent", return_value=(False, "boom")):
                 update_readme_best_effort(
                     project_dir, [_spec("S-1", "Add a thing")],
-                    "coding-model", "acceptEdits", "claude",
+                    "coding-model", "claude", ClaudeDriver(),
                     Path(tmp) / "readme.log", 60,
                 )
             # No exception -- best-effort means a bad outcome is swallowed.
