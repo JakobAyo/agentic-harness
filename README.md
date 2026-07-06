@@ -130,7 +130,11 @@ flowchart TD
     ATTEMPT --> CODE["coder implements the spec<br/>Sonnet 4.6"]
     CODE --> GATES["run all gates<br/>collect every failure"]
     GATES -->|any gate fails| FB["aggregate failure output"]
-    GATES -->|all pass| REVIEW{review enabled?}
+    GATES -->|all pass| STRUCT{structure gate on<br/>and spec has ## Files?}
+    STRUCT -- no --> REVIEW{review enabled?}
+    STRUCT -- yes --> SGATE["structure gate: diff plan<br/>vs changeset, agent<br/>adjudicates disagreements"]
+    SGATE -->|FAIL| FB
+    SGATE -->|PASS| REVIEW
     REVIEW -- no --> COMMIT
     REVIEW -- yes --> JUDGE["reviewer checks every<br/>acceptance criterion<br/>Opus 4.8"]
     JUDGE -->|FAIL| FB
@@ -150,6 +154,15 @@ judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
 fall back to gates-only passing, or skip it for a single spec by marking that
 spec `type: chore`.
 
+Between the gates and the acceptance review sits the **structure gate**: when a
+spec declares a `## Files` plan, the harness deterministically diffs that plan's
+`ADD`/`MODIFY`/`DELETE`/`RENAME` tags against the coder's actual changeset and,
+only if they disagree, has a read-only agent decide whether the coder truly
+followed it — editing the tagged files in place rather than creating a duplicate
+or silently restructuring. A FAIL feeds back like any other failure. It is on by
+default; disable it with `--no-structure-gate` / `HARNESS_STRUCTURE_GATE=0`, and
+it is a no-op for specs without a `## Files` section (and for `type: chore`).
+
 ### One attempt, step by step
 
 ```mermaid
@@ -167,6 +180,13 @@ sequenceDiagram
         R->>C: retry with failure feedback
     else all gates pass
         G-->>R: all exit 0
+        opt spec has a ## Files plan
+            R->>V: structure gate — diff plan vs changeset (read-only)
+            alt plan not followed
+                V-->>R: findings
+                R->>C: retry with structure feedback
+            end
+        end
         R->>V: review acceptance criteria (read-only)
         alt verdict FAIL
             V-->>R: findings
@@ -365,6 +385,7 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` | Model used for the **coding** itself. |
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
 | `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. |
+| `HARNESS_STRUCTURE_GATE` | `--no-structure-gate` | `1` (on) | Enforce the spec's `## Files` plan after gates pass (diff + agent adjudication). Set `0` to skip. No-op for specs without a `## Files` section. |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per spec before the run halts. |
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |
@@ -394,6 +415,7 @@ are flag-only (no env var).
 | `--coding-model` | `claude-sonnet-4-6` | Model used for the coding itself. |
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
 | `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. |
+| `--no-structure-gate` | (gate on) | Disable the `## Files` structure gate. No-op for specs without a `## Files` section. |
 | `--max-attempts` | `5` | Retries per spec before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call. |

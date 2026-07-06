@@ -47,7 +47,9 @@ def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
         "Judge only the functional sections (Goal, Acceptance Criteria). Any "
         "technical or implementation-notes section is advisory context for the "
         "coder, not an additional requirement -- do not fail a spec for missing "
-        "something that appears only there.",
+        "something that appears only there. (Whether the coder followed the "
+        "`## Files` plan is enforced separately by the structure gate, so you "
+        "need not police file placement here.)",
         "",
         f"## Spec: {spec.id} — {spec.title}",
         "",

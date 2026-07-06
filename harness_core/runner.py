@@ -16,6 +16,7 @@ from .reporter import Reporter
 from .review import review_acceptance
 from .state import State
 from .specs import Spec, review_required
+from .structure import has_enforceable_structure, review_structure
 
 
 def _now() -> str:
@@ -83,6 +84,38 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             settings.gate_timeout, reporter,
         )
 
+        # Structure gate: once the command gates are green, check the coder
+        # followed the spec's `## Files` plan (right file edited in place, no
+        # duplicate, no silent restructuring). It sits *before* the acceptance
+        # review in the escalation ladder -- a structurally-wrong changeset is
+        # not worth a functional review yet -- and its FAIL flows back like any
+        # gate failure. Runs only when: globally enabled, the spec's `type`
+        # doesn't skip reviews, the project is a git repo (needed to diff the
+        # changeset), and the spec actually declares an enforceable `## Files`.
+        structure_ok: bool | None = None
+        if (verify_ok and settings.structure_gate_enabled
+                and review_required(spec.type)
+                and is_git_repo(settings.project_dir)
+                and has_enforceable_structure(spec.body)):
+            slog = log_base / f"attempt-{attempt}.structure.log"
+            reporter.structure_start(settings.review_model)
+            t0 = time.monotonic()
+            structure_ok, findings = review_structure(
+                spec, settings.project_dir, settings.review_model,
+                settings.review_permission_mode, settings.claude_bin, slog,
+                settings.max_failure_chars, settings.agent_timeout,
+            )
+            reporter.structure_result(structure_ok, time.monotonic() - t0, slog)
+            if not structure_ok:
+                verify_ok = False
+                failure_report = (
+                    "The spec's `## Files` plan was NOT followed. Edit the files "
+                    "it tags in place instead of duplicating or restructuring "
+                    "them; if a needed file is genuinely missing from the plan, "
+                    "make the minimal change and say so. Findings:\n\n"
+                    + (findings or "")
+                )
+
         # Acceptance-criteria review: an independent agent only runs once the
         # command gates are green, and its FAIL flows back like a gate failure.
         # The global switch (settings.review_enabled) is the master; a spec's
@@ -109,8 +142,8 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
 
         rec["attempts_log"].append({
             "attempt": attempt, "time": run_ts, "ok": verify_ok,
-            "failed_cmds": failed_cmds, "review_ok": review_ok,
-            "claude_log": str(claude_log),
+            "failed_cmds": failed_cmds, "structure_ok": structure_ok,
+            "review_ok": review_ok, "claude_log": str(claude_log),
         })
 
         if verify_ok:

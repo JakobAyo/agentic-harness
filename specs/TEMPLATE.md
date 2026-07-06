@@ -43,7 +43,7 @@ criterion below is met — so describe the spec's behaviour here, not the gates.
 Anything explicitly NOT part of this spec — keeps the agent from wandering.
 (Optional — delete if not needed.)
 
-## Files (technical — advisory)
+## Files (technical — enforced by the structure gate)
 
 A partial project tree of the files this spec is expected to touch, so the coder
 edits the right existing file in place instead of creating a duplicate. Show
@@ -56,8 +56,13 @@ repo. Tag the entries that change, at the end of the line:
 - `-- DELETE` / `-- RENAME` — only when genuinely required
 
 Use paths exactly as they appear in the repo; do not invent paths you haven't
-confirmed. Advisory only — like Implementation Notes, the reviewer does not
-treat this section as extra acceptance criteria.
+confirmed — the tags are checked. After the gates pass, the harness's **structure
+gate** compares this plan against what the coder actually changed (a
+deterministic diff, escalated to a review agent when they disagree) and fails the
+spec if a tagged file was ignored in favour of a duplicate, or the project was
+silently restructured. It stays a *partial* map, though: touching a file it
+doesn't list is fine when justified (see below), so this is not a line-by-line
+allow-list.
 
 ```text
 src/

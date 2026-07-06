@@ -11,7 +11,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.git import current_branch, git_commit, merge_branch, switch_branch
+from harness_core.git import (
+    changed_paths,
+    current_branch,
+    git_commit,
+    merge_branch,
+    switch_branch,
+)
 
 
 def _fake_run_capped(cmd, **kwargs):
@@ -155,6 +161,37 @@ class MergeBranchTests(unittest.TestCase):
             status = _run(project_dir, "status", "--porcelain").stdout.strip()
             self.assertEqual(status, "")
             self.assertFalse((project_dir / ".git" / "MERGE_HEAD").exists())
+
+
+class ChangedPathsTests(unittest.TestCase):
+    """`changed_paths` reports the uncommitted working-tree delta vs HEAD --
+    the same view the read-only reviewers get, and the ground truth the
+    structure gate diffs the `## Files` plan against."""
+
+    def test_reports_added_modified_and_deleted_against_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)  # commits README.md
+            (project_dir / "old.txt").write_text("keep\n", encoding="utf-8")
+            _run(project_dir, "add", "old.txt")
+            _run(project_dir, "commit", "-q", "-m", "add old.txt")
+
+            # Now make an uncommitted change of each kind.
+            (project_dir / "README.md").write_text("changed\n", encoding="utf-8")  # M
+            (project_dir / "new.txt").write_text("brand new\n", encoding="utf-8")  # A (untracked)
+            (project_dir / "old.txt").unlink()  # D
+
+            changes = changed_paths(project_dir)
+
+            self.assertEqual(changes.get("README.md"), "M")
+            self.assertEqual(changes.get("new.txt"), "A")
+            self.assertEqual(changes.get("old.txt"), "D")
+
+    def test_clean_tree_reports_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            self.assertEqual(changed_paths(project_dir), {})
 
 
 if __name__ == "__main__":

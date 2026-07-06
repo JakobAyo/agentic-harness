@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- A **structure gate**: after the command gates pass, the harness now enforces
+  the spec's `## Files` plan (previously advisory) instead of merely suggesting
+  it. It is a mix of a computational check and a review agent — a deterministic
+  diff compares the plan's `ADD`/`MODIFY`/`DELETE`/`RENAME` tags against the
+  coder's actual (uncommitted) changeset, and only when they disagree does an
+  independent read-only agent decide whether the coder genuinely followed the
+  plan (edited the tagged files in place, no duplicate, no silent
+  restructuring). It sits *before* the acceptance review in the escalation
+  ladder (gates → structure → acceptance) and its FAIL feeds back to the coder
+  like any other failure. On by default; disable with `--no-structure-gate` /
+  `HARNESS_STRUCTURE_GATE=0`. Specs with no `## Files` section, and `chore`
+  specs, are unaffected.
+
 ## [0.4.1] - 2026-07-06
 
 ### Changed

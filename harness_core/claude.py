@@ -89,6 +89,10 @@ def build_prompt(spec: Spec, failure_history: list[dict] | None,
         "- Follow the existing code style, structure, and conventions of the project.",
         "- Change only what is needed for THIS spec; do not refactor unrelated code.",
         "- Fix the real cause of failures; do not weaken tests, types, or lint configs to pass.",
+        "- If the spec has a `## Files` section, treat its ADD/MODIFY/DELETE/RENAME "
+        "tags as an enforced plan: edit the tagged existing files in place rather "
+        "than creating duplicates, and do not silently restructure. If you truly "
+        "need a file it doesn't list, make the minimal change and note why.",
         "- Do NOT run git commands; the harness handles commits.",
     ]
     if failure_history:

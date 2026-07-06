@@ -88,6 +88,7 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=review_enabled,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -141,6 +142,98 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             review_mock.assert_not_called()
 
 
+class StructureGateTests(unittest.TestCase):
+    """The structure gate sits between the command gates and the acceptance
+    review: it runs only when enabled + a git repo + the spec declares an
+    enforceable `## Files`, and its FAIL short-circuits the acceptance review
+    (the escalation ladder)."""
+
+    _FILES_BODY = "## Files\n\n```text\nsrc/a.ts        -- MODIFY\n```\n"
+
+    def _make_settings(self, state_dir: Path, structure_enabled: bool = True,
+                       review_enabled: bool = True) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=Path("/tmp/project"),
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=review_enabled,
+            review_panel=1,
+            structure_gate_enabled=structure_enabled,
+            max_attempts=1,
+            permission_mode="acceptEdits",
+            review_permission_mode="plan",
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _run(self, *, structure_ret=(True, None), structure_enabled=True,
+             review_enabled=True, has_structure=True, body=None, spec_type=None):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"],
+                body=self._FILES_BODY if body is None else body,
+                path=state_dir / "S-1.md", content_hash="hash", type=spec_type,
+            )
+            settings = self._make_settings(state_dir, structure_enabled, review_enabled)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=True), \
+                 patch.object(runner, "has_enforceable_structure",
+                               return_value=has_structure), \
+                 patch.object(runner, "review_structure",
+                               return_value=structure_ret) as struct_mock, \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, "")) as review_mock, \
+                 patch.object(runner, "git_commit", return_value="abc123def456"):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+            return status, struct_mock, review_mock
+
+    def test_structure_pass_lets_the_acceptance_review_run(self):
+        status, struct_mock, review_mock = self._run(structure_ret=(True, None))
+        self.assertEqual(status, "passed")
+        struct_mock.assert_called_once()
+        review_mock.assert_called_once()
+
+    def test_structure_fail_short_circuits_the_acceptance_review(self):
+        status, struct_mock, review_mock = self._run(
+            structure_ret=(False, "duplicated a.ts"))
+        self.assertEqual(status, "failed")
+        struct_mock.assert_called_once()
+        review_mock.assert_not_called()
+
+    def test_disabled_gate_skips_structure_but_still_reviews(self):
+        status, struct_mock, review_mock = self._run(structure_enabled=False)
+        self.assertEqual(status, "passed")
+        struct_mock.assert_not_called()
+        review_mock.assert_called_once()
+
+    def test_spec_without_a_files_section_skips_structure(self):
+        status, struct_mock, review_mock = self._run(
+            has_structure=False, body="## Goal\n\nno files section\n")
+        self.assertEqual(status, "passed")
+        struct_mock.assert_not_called()
+        review_mock.assert_called_once()
+
+    def test_chore_skips_both_structure_and_review(self):
+        status, struct_mock, review_mock = self._run(spec_type="chore")
+        self.assertEqual(status, "passed")
+        struct_mock.assert_not_called()
+        review_mock.assert_not_called()
+
+
 def _run_git(project_dir: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["git", *args], cwd=str(project_dir), capture_output=True, text=True,
@@ -174,6 +267,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -388,6 +482,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -503,6 +598,7 @@ class FeatureMergeBackTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",

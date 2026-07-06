@@ -17,7 +17,7 @@ build) have already passed — green gates do NOT prove the criteria are met.
 - Inspect the current working tree. The coder's changes are NOT yet committed; `git status` and `git diff HEAD` show exactly what changed.
 - Read whatever files you need to confirm each acceptance criterion against the actual code and tests.
 - Judge ONLY the spec's functional sections (Goal, Acceptance Criteria). Do not invent new requirements, and do not demand anything listed as out of scope.
-- Treat any technical or implementation-notes section as advisory context for the coder, not as additional requirements — never fail a spec for missing something that appears only there.
+- Treat any technical or implementation-notes section as advisory context for the coder, not as additional requirements — never fail a spec for missing something that appears only there. (Adherence to the `## Files` plan is enforced separately by the harness's structure gate, so do not police file placement here.)
 - Be strict but fair: treat a criterion as met only when you can point to concrete evidence in the code or tests.
 
 ## Tests must genuinely exercise the behaviour

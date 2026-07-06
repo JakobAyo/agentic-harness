@@ -82,11 +82,12 @@ class Reporter:
             ("project", str(settings.project_dir)),
             ("model", settings.coding_model),
             ("review", settings.review_model if settings.review_enabled else "off"),
+            ("structure", "on" if settings.structure_gate_enabled else "off"),
             ("gates", gate_source or "auto"),
             ("attempts", f"up to {settings.max_attempts} per spec"),
             ("state", str(settings.state_dir)),
         ]
-        plain = [f"{label:<9}{val}" if label else val for label, val in rows]
+        plain = [f"{label:<10}{val}" if label else val for label, val in rows]
         title = " harness "
         col_w = max(max((len(p) for p in plain), default=0), len(title))
         inner = col_w + 2  # one space of padding on each side
@@ -100,7 +101,7 @@ class Reporter:
 
         self._w(self._c(top, "bold", "cyan"))
         for (label, val), text in zip(rows, plain):
-            body = (self._c(f"{label:<9}", "dim") + val if label
+            body = (self._c(f"{label:<10}", "dim") + val if label
                     else self._c(val, "bold"))
             pad = " " * (col_w - len(text))
             edge = self._c(bar, "cyan")
@@ -186,6 +187,22 @@ class Reporter:
             mark = self._c(self._glyph("✗", "X"), "red")
             arrow = self._glyph("→", "->")
             self._w(f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  "
+                    f"{dur} {arrow} {log_path}")
+
+    def structure_start(self, model: str) -> None:
+        mark = self._glyph("◆", "*")
+        self._w(self._c(f"     {mark} structure gate", "magenta")
+                + self._c(f" · {model}", "dim"))
+
+    def structure_result(self, followed: bool, elapsed: float, log_path) -> None:
+        dur = self._c(f"({_fmt_dur(elapsed)})", "dim")
+        if followed:
+            mark = self._c(self._glyph("✓", "ok"), "green")
+            self._w(f"     {mark} file structure followed  {dur}")
+        else:
+            mark = self._c(self._glyph("✗", "X"), "red")
+            arrow = self._glyph("→", "->")
+            self._w(f"     {mark} {self._c('file structure NOT followed', 'red')}  "
                     f"{dur} {arrow} {log_path}")
 
     def committed(self, sha: str | None) -> None:

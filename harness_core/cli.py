@@ -49,6 +49,12 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     help="Number of independent reviewers to run per attempt; the "
                          "overall verdict is PASS only on a majority PASS "
                          "(HARNESS_REVIEW_PANEL; default 1, matching a single reviewer).")
+    ap.add_argument("--no-structure-gate", dest="structure_gate", action="store_false",
+                    default=defaults["structure_gate"],
+                    help="Disable the file-structure gate that checks the coder "
+                         "followed the spec's `## Files` plan (or set "
+                         "HARNESS_STRUCTURE_GATE=0). Specs with no `## Files` "
+                         "section are unaffected either way.")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
@@ -111,6 +117,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         coding_model=args.coding_model,
         review_enabled=args.review,
         review_panel=args.review_panel,
+        structure_gate_enabled=args.structure_gate,
         max_attempts=args.max_attempts,
         permission_mode=args.permission_mode,
         review_permission_mode=args.review_permission_mode,

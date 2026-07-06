@@ -71,6 +71,7 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
