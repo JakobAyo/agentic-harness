@@ -6,6 +6,43 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-07-06
+
+### Added
+- A **structure gate**: after the command gates pass, the harness now enforces
+  the spec's `## Files` plan (previously advisory) instead of merely suggesting
+  it. It is a mix of a computational check and a review agent — a deterministic
+  diff compares the plan's `ADD`/`MODIFY`/`DELETE`/`RENAME` tags against the
+  coder's actual (uncommitted) changeset, and only when they disagree does an
+  independent read-only agent decide whether the coder genuinely followed the
+  plan (edited the tagged files in place, no duplicate, no silent
+  restructuring). It sits *before* the acceptance review in the escalation
+  ladder (gates → structure → acceptance) and its FAIL feeds back to the coder
+  like any other failure. On by default; disable with `--no-structure-gate` /
+  `HARNESS_STRUCTURE_GATE=0`. Specs with no `## Files` section, and `chore`
+  specs, are unaffected.
+- A `## Files` section in the spec template: a partial, annotated project tree
+  where changed entries are tagged inline (`-- ADD` / `-- MODIFY` / `-- DELETE`
+  / `-- RENAME`) and surrounding entries stay as context. It shows the coder
+  the right existing file to edit in place rather than duplicating it, and is
+  what the new structure gate checks the changeset against.
+
+### Changed
+- The acceptance review now reports a **per-lens breakdown** when it runs as a
+  panel: instead of a single met/NOT-met line, each reviewer's lens
+  (`correctness`, `test quality`, `scope`) prints its own ✓/✗, the summary line
+  gains an `N/M passed` tally, and every failing lens points at its own
+  reviewer log. A lone (non-panel) reviewer is unchanged. This also fixes the
+  panel failure line, which previously linked to a base log that is never
+  written when a panel runs.
+- Renamed the **"task" vocabulary to "spec"** throughout, since these Markdown
+  files are specifications: the id scheme is now `S-NNN` (was `T-NNN`), specs
+  live in `./specs` (`HARNESS_SPECS` default), the template is
+  `specs/TEMPLATE.md`, the authoring skill is now `/create-specs`, and the
+  internal `Task`/`load_tasks` symbols became `Spec`/`load_specs`. The
+  state-file key changed from `task` to `spec`, so an existing
+  `.harness/state.json` resets — every spec shows `pending` on the next run.
+
 ## [0.4.1] - 2026-07-06
 
 ### Changed
@@ -131,6 +168,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.5.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.5.0
 [0.4.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.1
 [0.4.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.0
 [0.3.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.3.1

@@ -1,5 +1,5 @@
 """Unit tests for `harness_core.docs` (feature-completion README/CHANGELOG
-updates -- see task T-004).
+updates -- see spec S-004).
 
 Run with:  python -m unittest discover -s tests
 """
@@ -12,11 +12,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from harness_core.docs import update_changelog, update_readme_best_effort
-from harness_core.tasks import Task
+from harness_core.specs import Spec
 
 
-def _task(tid: str, title: str) -> Task:
-    return Task(id=tid, title=title, verify=None, body="",
+def _spec(tid: str, title: str) -> Spec:
+    return Spec(id=tid, title=title, verify=None, body="",
                 path=Path(f"/tmp/{tid}.md"), content_hash="h", branch="feature/x")
 
 
@@ -57,41 +57,41 @@ class UpdateChangelogTests(unittest.TestCase):
             project_dir = Path(tmp)
             (project_dir / "CHANGELOG.md").write_text(_EXISTING_CHANGELOG, encoding="utf-8")
 
-            update_changelog(project_dir, [_task("T-1", "Add a thing")])
+            update_changelog(project_dir, [_spec("S-1", "Add a thing")])
 
             text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
             unreleased_idx = text.index("## [Unreleased]")
             latest_idx = text.index("## [0.3.1]")
             self.assertLess(unreleased_idx, latest_idx)
             self.assertIn("### Added", text)
-            self.assertIn("- T-1: Add a thing", text)
+            self.assertIn("- S-1: Add a thing", text)
 
-    def test_appends_bullets_for_every_task_in_the_group(self):
+    def test_appends_bullets_for_every_spec_in_the_group(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp)
             (project_dir / "CHANGELOG.md").write_text(_EXISTING_CHANGELOG, encoding="utf-8")
 
             update_changelog(project_dir, [
-                _task("T-1", "Add a thing"),
-                _task("T-2", "Add another thing"),
+                _spec("S-1", "Add a thing"),
+                _spec("S-2", "Add another thing"),
             ])
 
             text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
-            self.assertIn("- T-1: Add a thing", text)
-            self.assertIn("- T-2: Add another thing", text)
+            self.assertIn("- S-1: Add a thing", text)
+            self.assertIn("- S-2: Add another thing", text)
 
     def test_second_group_reuses_the_existing_unreleased_section(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp)
             (project_dir / "CHANGELOG.md").write_text(_EXISTING_CHANGELOG, encoding="utf-8")
 
-            update_changelog(project_dir, [_task("T-1", "First feature")])
-            update_changelog(project_dir, [_task("T-2", "Second feature")])
+            update_changelog(project_dir, [_spec("S-1", "First feature")])
+            update_changelog(project_dir, [_spec("S-2", "Second feature")])
 
             text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
             self.assertEqual(text.count("## [Unreleased]"), 1)
-            self.assertIn("- T-1: First feature", text)
-            self.assertIn("- T-2: Second feature", text)
+            self.assertIn("- S-1: First feature", text)
+            self.assertIn("- S-2: Second feature", text)
 
     def test_creates_added_subsection_when_unreleased_has_no_added_yet(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -99,18 +99,18 @@ class UpdateChangelogTests(unittest.TestCase):
             (project_dir / "CHANGELOG.md").write_text(
                 _UNRELEASED_NO_ADDED_CHANGELOG, encoding="utf-8")
 
-            update_changelog(project_dir, [_task("T-1", "Add a thing")])
+            update_changelog(project_dir, [_spec("S-1", "Add a thing")])
 
             text = (project_dir / "CHANGELOG.md").read_text(encoding="utf-8")
             self.assertEqual(text.count("## [Unreleased]"), 1)
             self.assertIn("### Fixed", text)
             self.assertIn("### Added", text)
-            self.assertIn("- T-1: Add a thing", text)
+            self.assertIn("- S-1: Add a thing", text)
 
             unreleased_idx = text.index("## [Unreleased]")
             next_version_idx = text.index("## [0.3.0]")
             added_idx = text.index("### Added")
-            bullet_idx = text.index("- T-1: Add a thing")
+            bullet_idx = text.index("- S-1: Add a thing")
             self.assertTrue(unreleased_idx < added_idx < next_version_idx)
             self.assertTrue(unreleased_idx < bullet_idx < next_version_idx)
 
@@ -118,7 +118,7 @@ class UpdateChangelogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp)
 
-            update_changelog(project_dir, [_task("T-1", "Add a thing")])
+            update_changelog(project_dir, [_spec("S-1", "Add a thing")])
 
             self.assertFalse((project_dir / "CHANGELOG.md").exists())
 
@@ -129,14 +129,14 @@ class UpdateReadmeBestEffortTests(unittest.TestCase):
             project_dir = Path(tmp)
             with patch("harness_core.docs.invoke_claude", return_value=(True, "")) as mock_invoke:
                 update_readme_best_effort(
-                    project_dir, [_task("T-1", "Add a thing")],
+                    project_dir, [_spec("S-1", "Add a thing")],
                     "coding-model", "acceptEdits", "claude",
                     Path(tmp) / "readme.log", 60,
                 )
 
             mock_invoke.assert_called_once()
             prompt = mock_invoke.call_args[0][0]
-            self.assertIn("T-1: Add a thing", prompt)
+            self.assertIn("S-1: Add a thing", prompt)
             self.assertIn("README.md", prompt)
 
     def test_a_claude_error_is_not_raised_as_a_failure(self):
@@ -144,7 +144,7 @@ class UpdateReadmeBestEffortTests(unittest.TestCase):
             project_dir = Path(tmp)
             with patch("harness_core.docs.invoke_claude", return_value=(False, "boom")):
                 update_readme_best_effort(
-                    project_dir, [_task("T-1", "Add a thing")],
+                    project_dir, [_spec("S-1", "Add a thing")],
                     "coding-model", "acceptEdits", "claude",
                     Path(tmp) / "readme.log", 60,
                 )

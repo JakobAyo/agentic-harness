@@ -24,6 +24,38 @@ def working_tree_clean(project_dir: Path) -> bool:
     return r.returncode == 0 and not r.stdout.strip()
 
 
+def changed_paths(project_dir: Path) -> dict[str, str]:
+    result: dict[str, str] = {}
+    # Tracked changes vs HEAD (staged + unstaged), rename-aware.
+    diff = subprocess.run(
+        ["git", "diff", "--name-status", "-M", "HEAD"],
+        cwd=str(project_dir), capture_output=True, text=True,
+    )
+    if diff.returncode == 0:
+        for line in diff.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            code = parts[0]
+            if code.startswith("R") and len(parts) >= 3:
+                old, new = parts[1], parts[2]
+                result[old] = "D"
+                result[new] = "R"
+            else:
+                result[parts[1]] = code[0]
+    # Untracked files (created, not yet staged) are the coder's adds.
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=str(project_dir), capture_output=True, text=True,
+    )
+    if untracked.returncode == 0:
+        for p in untracked.stdout.splitlines():
+            p = p.strip()
+            if p:
+                result.setdefault(p, "A")
+    return result
+
+
 def git_commit(project_dir: Path, message: str, spec_id: str,
                claude_bin: str = "claude",
                log_path: Path | None = None,
@@ -32,7 +64,7 @@ def git_commit(project_dir: Path, message: str, spec_id: str,
 
     The agent's output is captured (not streamed) and, when ``log_path`` is
     given, written there -- mirroring ``invoke_claude`` so the Reporter stays
-    the only thing the terminal sees. ``spec_id`` is the driving task's id,
+    the only thing the terminal sees. ``spec_id`` is the driving spec's id,
     appended as a `Spec: <id>` trailer so the commit stays linked to its spec.
     """
     before = _head(project_dir)
@@ -56,7 +88,7 @@ def git_commit(project_dir: Path, message: str, spec_id: str,
         )
     # Only report a SHA if HEAD actually advanced: the agent may make no commit
     # (nothing staged, or it errored), and the unchanged HEAD must not be
-    # mistaken for this task's commit.
+    # mistaken for this spec's commit.
     after = _head(project_dir)
     return after if after and after != before else None
 

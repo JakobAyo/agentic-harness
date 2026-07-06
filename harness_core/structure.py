@@ -1,0 +1,324 @@
+"""The file-structure gate.
+
+A spec's ``## Files`` section is a partial project tree in which the entries the
+coder is expected to change carry a tag -- ``ADD`` / ``MODIFY`` / ``DELETE`` /
+``RENAME``. Its whole point is to stop the coder editing a *duplicate* of a file
+instead of the intended one, or silently restructuring the project.
+
+This module turns that plan into a *gate* -- a mix of a deterministic check and,
+only when needed, a review agent:
+
+1. Parse the tree into declared ``(path, tag)`` entries (computational).
+2. Compare them against the coder's actual (uncommitted) changeset from git
+   (computational). This yields concrete evidence: which declared files were
+   satisfied, which were left untouched, and which files changed that the plan
+   never mentioned.
+3. If the evidence is clean (every declared entry satisfied, nothing undeclared
+   changed) the gate passes for free -- no agent is spent.
+4. Otherwise an independent structure reviewer -- read-only, on its own model,
+   like the acceptance reviewer -- is handed that evidence plus the diff and
+   decides PASS/FAIL. The agent owns the verdict because the tree is a
+   *partial* map with a deliberate escape hatch (a needed-but-unlisted file is
+   fine if the coder notes it), so not every deviation is a real violation.
+
+A FAIL flows back into the next coding attempt exactly like a gate or
+acceptance-review failure.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .claude import invoke_claude
+from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
+from .git import changed_paths
+from .review import VERDICT_PREFIX, parse_verdict
+from .specs import Spec
+
+VALID_TAGS = ("ADD", "MODIFY", "DELETE", "RENAME")
+
+# Characters that make up an ASCII tree's indentation prefix (box-drawing plus
+# spaces). The filename begins at the first character that is none of these.
+_PREFIX_CHARS = set(" │├└─|`+-")
+
+_HEADING_RE = re.compile(r"^\s*##\s+Files\b", re.IGNORECASE)
+_ANY_HEADING_RE = re.compile(r"^\s*##\s+\S")
+_TAG_RE = re.compile(r"\s+--\s+(" + "|".join(VALID_TAGS) + r")\b")
+
+
+@dataclass
+class FilesSection:
+    """The parsed ``## Files`` tree.
+
+    ``tagged`` is the list of ``(path, tag)`` the coder was told to change;
+    ``all_paths`` is every file path the tree mentions (tagged or plain
+    context), used so a change to a shown-but-untagged file is not mistaken for
+    an undeclared surprise.
+    """
+
+    tagged: list[tuple[str, str]] = field(default_factory=list)
+    all_paths: set[str] = field(default_factory=set)
+
+
+@dataclass
+class StructureReport:
+    """The deterministic comparison of the plan against the real changeset."""
+
+    satisfied: list[tuple[str, str]] = field(default_factory=list)
+    # (path, tag, actual) -- actual is 'untouched' or the wrong status found.
+    unmet: list[tuple[str, str, str]] = field(default_factory=list)
+    # (path, status) -- changed but not mentioned in the plan.
+    undeclared: list[tuple[str, str]] = field(default_factory=list)
+
+    @property
+    def clean(self) -> bool:
+        """No declared entry was missed and nothing undeclared changed."""
+        return not self.unmet and not self.undeclared
+
+
+def _extract_tree_lines(body: str) -> list[str] | None:
+    """Return the lines inside the ``## Files`` section's first fenced block,
+    or None if there is no such section or it has no fenced block."""
+    lines = body.splitlines()
+    start = next((i for i, ln in enumerate(lines) if _HEADING_RE.match(ln)), None)
+    if start is None:
+        return None
+
+    # The section runs until the next '## ' heading (or end of body).
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if _ANY_HEADING_RE.match(lines[i]):
+            end = i
+            break
+
+    fence_open = None
+    for i in range(start + 1, end):
+        if lines[i].lstrip().startswith("```"):
+            fence_open = i
+            break
+    if fence_open is None:
+        return None
+
+    fence_close = None
+    for i in range(fence_open + 1, end):
+        if lines[i].lstrip().startswith("```"):
+            fence_close = i
+            break
+    if fence_close is None:
+        return None
+
+    return lines[fence_open + 1:fence_close]
+
+
+def _parse_tree_line(line: str) -> tuple[int, str, str | None] | None:
+    """Parse one tree line into ``(depth, name, tag)``.
+
+    ``depth`` is the nesting level (0 = root), derived from the indent width
+    (each level is 4 columns). ``name`` keeps a trailing '/' for directories.
+    ``tag`` is the change tag or None. Returns None for a blank/prefix-only
+    line.
+    """
+    content_col = next((i for i, ch in enumerate(line)
+                        if ch not in _PREFIX_CHARS), None)
+    if content_col is None:
+        return None  # blank or pure box-drawing
+    depth = content_col // 4
+    rest = line[content_col:]
+
+    m = _TAG_RE.search(rest)
+    if m:
+        name = rest[:m.start()].strip()
+        tag = m.group(1).upper()
+    else:
+        name = rest.strip()
+        tag = None
+    if not name:
+        return None
+    return depth, name, tag
+
+
+def parse_files_section(body: str) -> FilesSection | None:
+    """Parse a spec body's ``## Files`` tree, or None if it has none.
+
+    Reconstructs each entry's full path from the tree's indentation. Returns a
+    :class:`FilesSection` (whose ``tagged`` may be empty if the tree carries no
+    change tags).
+    """
+    tree = _extract_tree_lines(body)
+    if tree is None:
+        return None
+
+    section = FilesSection()
+    parents: list[str] = []  # parents[d] = directory name at depth d
+    for line in tree:
+        parsed = _parse_tree_line(line)
+        if parsed is None:
+            continue
+        depth, name, tag = parsed
+        name_clean = name.rstrip("/")
+        ancestors = parents[:depth]
+        full = "/".join([*ancestors, name_clean]) if name_clean else ""
+        # Record this node as the directory for its depth, dropping any deeper
+        # (now out-of-scope) ancestors from earlier branches.
+        parents[:] = [*ancestors, name_clean]
+        if not full:
+            continue
+        is_dir = name.endswith("/")
+        if not is_dir:
+            section.all_paths.add(full)
+        if tag:
+            section.tagged.append((full, tag))
+    return section
+
+
+def _tag_satisfied(tag: str, status: str | None) -> bool:
+    """Whether the actual git ``status`` honours a declared ``tag``."""
+    if status is None:
+        return False
+    if tag == "MODIFY":
+        return status == "M"
+    if tag == "ADD":
+        return status == "A"
+    if tag == "DELETE":
+        return status == "D"
+    if tag == "RENAME":
+        return status in ("R", "D")
+    return False
+
+
+def compare(section: FilesSection, changeset: dict[str, str]) -> StructureReport:
+    """Diff the declared plan against the actual changeset (deterministic)."""
+    report = StructureReport()
+    for path, tag in section.tagged:
+        status = changeset.get(path)
+        if _tag_satisfied(tag, status):
+            report.satisfied.append((path, tag))
+        else:
+            report.unmet.append((path, tag, status or "untouched"))
+
+    for path, status in sorted(changeset.items()):
+        if path not in section.all_paths:
+            report.undeclared.append((path, status))
+    return report
+
+
+def has_enforceable_structure(body: str) -> bool:
+    """Whether a spec declares a ``## Files`` plan with at least one tag."""
+    section = parse_files_section(body)
+    return section is not None and bool(section.tagged)
+
+
+_STATUS_WORD = {"A": "added", "M": "modified", "D": "deleted", "R": "renamed"}
+
+
+def _render_report(report: StructureReport) -> str:
+    """A compact, human-readable evidence table for the reviewer prompt."""
+    lines: list[str] = []
+    if report.satisfied:
+        lines.append("Declared changes that were honoured:")
+        lines += [f"  - {p}  ({t})" for p, t in report.satisfied]
+    if report.unmet:
+        lines.append("")
+        lines.append("Declared changes NOT honoured (the plan said to touch "
+                     "these, but the changeset does not match):")
+        for p, t, actual in report.unmet:
+            word = _STATUS_WORD.get(actual, actual)
+            lines.append(f"  - {p}  (expected {t}, actual: {word})")
+    if report.undeclared:
+        lines.append("")
+        lines.append("Files changed that the plan does NOT mention (may be "
+                     "fine for a partial tree, or may be a duplicate / silent "
+                     "restructuring -- judge each):")
+        for p, status in report.undeclared:
+            lines.append(f"  - {p}  ({_STATUS_WORD.get(status, status)})")
+    return "\n".join(lines)
+
+
+def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
+    return "\n".join([
+        "You are an automated STRUCTURE reviewer. A coding agent has just "
+        "finished a spec, and all verification gates (lint/test/build) already "
+        "passed. Your one job is to decide whether the coder followed the "
+        "spec's `## Files` plan -- the partial project tree that tags which "
+        "files to ADD, MODIFY, DELETE, or RENAME. This plan is an ENFORCED "
+        "gate, not advisory.",
+        "",
+        "Its purpose is to stop two specific failures:",
+        "  1. Editing (or creating) a duplicate file instead of the intended "
+        "one -- e.g. a file tagged MODIFY was left untouched while a similar "
+        "new file appeared elsewhere.",
+        "  2. Silently restructuring the project -- moving/splitting code into "
+        "places the plan never anticipated, without saying so.",
+        "",
+        "The tree is a PARTIAL, best-effort map. A deviation is acceptable when "
+        "it is clearly justified and the coder made the minimal necessary "
+        "change (e.g. an unavoidable helper, a lockfile, generated output), "
+        "especially if noted. FAIL only when the coder genuinely ignored the "
+        "plan: a tagged file left untouched with its work duplicated elsewhere, "
+        "or an unexplained restructuring. When unsure whether a deviation is "
+        "benign, inspect the actual diff before deciding.",
+        "",
+        f"## Spec: {spec.id} — {spec.title}",
+        "",
+        spec.body,
+        "",
+        "## Deterministic evidence (already computed from `git` for you)",
+        _render_report(report),
+        "",
+        "## How to review",
+        "- Inspect the real uncommitted changes with `git status` and "
+        "`git diff HEAD`; the evidence above is a summary, the diff is truth.",
+        "- Focus on the two failures above. Do NOT judge the acceptance "
+        "criteria or code quality -- other reviewers own those.",
+        "",
+        "## Output format",
+        "Briefly explain your reasoning, then, as the VERY LAST line, output "
+        "exactly one of:",
+        f"{VERDICT_PREFIX} PASS",
+        f"{VERDICT_PREFIX} FAIL",
+        "Output PASS if the coder honoured the plan (or every deviation is "
+        "clearly justified). Output FAIL otherwise, and name each violation so "
+        "the coder can fix it.",
+    ])
+
+
+def review_structure(spec: Spec, project_dir: Path, model: str,
+                     permission_mode: str, claude_bin: str, log_path: Path,
+                     max_chars: int = MAX_FAILURE_CHARS,
+                     timeout: int = DEFAULT_AGENT_TIMEOUT) -> tuple[bool, str | None]:
+    """Run the structure gate. Returns ``(followed, feedback)``.
+
+    ``(True, None)`` when there is nothing to enforce, when the deterministic
+    check is clean (no agent spent), or when the reviewer returns PASS.
+    Otherwise ``(False, feedback)`` where feedback is the evidence plus the
+    reviewer's findings, truncated to the feedback budget and ready to feed
+    back to the coder.
+    """
+    section = parse_files_section(spec.body)
+    if section is None or not section.tagged:
+        return True, None  # nothing declared to enforce
+
+    report = compare(section, changed_paths(project_dir))
+    if report.clean:
+        return True, None  # deterministic pass -- no agent needed
+
+    ok, result_text = invoke_claude(
+        build_structure_prompt(spec, report), project_dir, model,
+        permission_mode, claude_bin, log_path, timeout,
+    )
+    verdict = parse_verdict(result_text)
+    if verdict is True:
+        return True, None
+
+    evidence = _render_report(report)
+    findings = (result_text or "").strip()
+    if not ok:
+        findings = ("(the structure reviewer agent itself errored; see its log "
+                    "-- treating the structure as not yet followed)\n\n" + findings)
+    elif verdict is None:
+        findings = ("(the structure reviewer did not emit a clear VERDICT line; "
+                    "treating the structure as not yet followed)\n\n" + findings)
+    feedback = f"{evidence}\n\n{findings}"
+    return False, feedback[-max_chars:]

@@ -1,4 +1,4 @@
-"""The per-task feedback loop and the overall run orchestration."""
+"""The per-spec feedback loop and the overall run orchestration."""
 
 from __future__ import annotations
 
@@ -15,7 +15,8 @@ from .git import current_branch, git_commit, is_git_repo, merge_branch, switch_b
 from .reporter import Reporter
 from .review import review_acceptance
 from .state import State
-from .tasks import Task, review_required
+from .specs import Spec, review_required
+from .structure import has_enforceable_structure, review_structure
 
 
 def _now() -> str:
@@ -52,16 +53,16 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
     return False, "\n\n---\n\n".join(sections), failed_cmds
 
 
-def process_task(task: Task, verify_cmds: list[str], state: State,
+def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                  settings: Settings, reporter: Reporter,
                  stack_name: str | None = None) -> str:
-    reporter.task_header(task, verify_cmds)
+    reporter.spec_header(spec, verify_cmds)
 
     run_ts = _now()
-    log_base = settings.logs_root / task.id / run_ts
-    rec = state.record(task.id)
-    rec.update(status="in_progress", content_hash=task.content_hash,
-               title=task.title, updated_at=run_ts)
+    log_base = settings.logs_root / spec.id / run_ts
+    rec = state.record(spec.id)
+    rec.update(status="in_progress", content_hash=spec.content_hash,
+               title=spec.title, updated_at=run_ts)
     rec.setdefault("attempts_log", [])
 
     failure_history: list[dict] = []
@@ -70,7 +71,7 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
         claude_log = log_base / f"attempt-{attempt}.claude.log"
         t0 = time.monotonic()
         ok_claude, _ = invoke_claude(
-            build_prompt(task, failure_history,
+            build_prompt(spec, failure_history,
                          settings.max_failure_chars, stack_name),
             settings.project_dir, settings.coding_model, settings.permission_mode,
             settings.claude_bin, claude_log, settings.agent_timeout,
@@ -83,22 +84,56 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             settings.gate_timeout, reporter,
         )
 
+        # Structure gate: once the command gates are green, check the coder
+        # followed the spec's `## Files` plan (right file edited in place, no
+        # duplicate, no silent restructuring). It sits *before* the acceptance
+        # review in the escalation ladder -- a structurally-wrong changeset is
+        # not worth a functional review yet -- and its FAIL flows back like any
+        # gate failure. Runs only when: globally enabled, the spec's `type`
+        # doesn't skip reviews, the project is a git repo (needed to diff the
+        # changeset), and the spec actually declares an enforceable `## Files`.
+        structure_ok: bool | None = None
+        if (verify_ok and settings.structure_gate_enabled
+                and review_required(spec.type)
+                and is_git_repo(settings.project_dir)
+                and has_enforceable_structure(spec.body)):
+            slog = log_base / f"attempt-{attempt}.structure.log"
+            reporter.structure_start(settings.review_model)
+            t0 = time.monotonic()
+            structure_ok, findings = review_structure(
+                spec, settings.project_dir, settings.review_model,
+                settings.review_permission_mode, settings.claude_bin, slog,
+                settings.max_failure_chars, settings.agent_timeout,
+            )
+            reporter.structure_result(structure_ok, time.monotonic() - t0, slog)
+            if not structure_ok:
+                verify_ok = False
+                failure_report = (
+                    "The spec's `## Files` plan was NOT followed. Edit the files "
+                    "it tags in place instead of duplicating or restructuring "
+                    "them; if a needed file is genuinely missing from the plan, "
+                    "make the minimal change and say so. Findings:\n\n"
+                    + (findings or "")
+                )
+
         # Acceptance-criteria review: an independent agent only runs once the
         # command gates are green, and its FAIL flows back like a gate failure.
-        # The global switch (settings.review_enabled) is the master; a task's
-        # `type` can additionally skip it (see tasks.review_required).
+        # The global switch (settings.review_enabled) is the master; a spec's
+        # `type` can additionally skip it (see specs.review_required).
         review_ok: bool | None = None
-        if verify_ok and settings.review_enabled and review_required(task.type):
+        if verify_ok and settings.review_enabled and review_required(spec.type):
             rlog = log_base / f"attempt-{attempt}.review.log"
-            reporter.review_start(settings.review_model)
+            reporter.review_start(settings.review_model, settings.review_panel)
             t0 = time.monotonic()
-            review_ok, findings = review_acceptance(
-                task, settings.project_dir, settings.review_model,
+            review_ok, findings, verdicts = review_acceptance(
+                spec, settings.project_dir, settings.review_model,
                 settings.review_permission_mode, settings.claude_bin, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
                 settings.review_panel,
             )
-            reporter.review_result(review_ok, time.monotonic() - t0, rlog)
+            elapsed = time.monotonic() - t0
+            reporter.review_panel(verdicts)
+            reporter.review_result(review_ok, elapsed, rlog, verdicts)
             if not review_ok:
                 verify_ok = False
                 failure_report = (
@@ -109,8 +144,8 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
 
         rec["attempts_log"].append({
             "attempt": attempt, "time": run_ts, "ok": verify_ok,
-            "failed_cmds": failed_cmds, "review_ok": review_ok,
-            "claude_log": str(claude_log),
+            "failed_cmds": failed_cmds, "structure_ok": structure_ok,
+            "review_ok": review_ok, "claude_log": str(claude_log),
         })
 
         if verify_ok:
@@ -118,8 +153,8 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             if is_git_repo(settings.project_dir):
                 commit = git_commit(
                     settings.project_dir,
-                    f"{task.id} {task.title}",
-                    task.id,
+                    f"{spec.id} {spec.title}",
+                    spec.id,
                     settings.claude_bin,
                     log_base / f"attempt-{attempt}.commit.log",
                     settings.agent_timeout,
@@ -130,20 +165,20 @@ def process_task(task: Task, verify_cmds: list[str], state: State,
             rec.update(status="passed", attempts=attempt, commit=commit,
                        updated_at=_now())
             state.save()
-            reporter.task_passed(task, attempt)
+            reporter.spec_passed(spec, attempt)
             return "passed"
 
         failure_history.append({"attempt": attempt, "report": failure_report})
         rec.update(status="failed", attempts=attempt, updated_at=_now())
         state.save()
 
-    reporter.task_failed(task, settings.max_attempts, log_base)
+    reporter.spec_failed(spec, settings.max_attempts, log_base)
     return "failed"
 
 
-def _finish_feature_group(base_branch: str, branch: str, group_tasks: list[Task],
+def _finish_feature_group(base_branch: str, branch: str, group_specs: list[Spec],
                           settings: Settings, reporter: Reporter) -> bool:
-    """Best-effort docs pass once every task in a feature group has passed,
+    """Best-effort docs pass once every spec in a feature group has passed,
     then merge the branch back into `base_branch` with a `--no-ff` merge
     commit: always append a CHANGELOG entry, make one best-effort attempt to
     update README.md, commit whatever changed, then merge.
@@ -159,14 +194,14 @@ def _finish_feature_group(base_branch: str, branch: str, group_tasks: list[Task]
     whole downstream stack.
     """
     log_base = settings.logs_root / "_features" / branch.replace("/", "_") / _now()
-    update_changelog(settings.project_dir, group_tasks)
+    update_changelog(settings.project_dir, group_specs)
     update_readme_best_effort(
-        settings.project_dir, group_tasks, settings.coding_model,
+        settings.project_dir, group_specs, settings.coding_model,
         settings.permission_mode, settings.claude_bin,
         log_base / "readme.log", settings.agent_timeout,
     )
     commit = git_commit(
-        settings.project_dir, f"update docs for {branch}", group_tasks[-1].id,
+        settings.project_dir, f"update docs for {branch}", group_specs[-1].id,
         settings.claude_bin, log_base / "docs-commit.log", settings.agent_timeout,
     )
     reporter.feature_docs_updated(branch, commit)
@@ -186,53 +221,53 @@ def _finish_feature_group(base_branch: str, branch: str, group_tasks: list[Task]
     return False
 
 
-def run_tasks(tasks: list[Task], state: State, settings: Settings,
+def run_specs(specs: list[Spec], state: State, settings: Settings,
               reporter: Reporter) -> int:
-    """Run every task in order; halt on the first failure. Returns an exit code."""
+    """Run every spec in order; halt on the first failure. Returns an exit code."""
     base_gates = resolve_gates(settings)
     stack_name = resolve_profile(settings.project_dir, settings.stack).name
 
-    # Feature-branch grouping: consecutive tasks sharing a `branch` value run
+    # Feature-branch grouping: consecutive specs sharing a `branch` value run
     # on that branch, branched from the run's starting ("base") branch --
-    # never from a previous feature's branch. A task with no `branch` never
+    # never from a previous feature's branch. A spec with no `branch` never
     # triggers a checkout, so branch-less runs behave exactly as before.
     use_branching = is_git_repo(settings.project_dir)
     base_branch = current_branch(settings.project_dir) if use_branching else None
     use_branching = use_branching and base_branch is not None
     active_branch: str | None = None
-    group_tasks: list[Task] = []
+    group_specs: list[Spec] = []
 
-    for i, task in enumerate(tasks):
-        if state.is_passed(task):
-            reporter.task_skipped(task)
+    for i, spec in enumerate(specs):
+        if state.is_passed(spec):
+            reporter.spec_skipped(spec)
             continue
 
-        if use_branching and task.branch is not None and task.branch != active_branch:
+        if use_branching and spec.branch is not None and spec.branch != active_branch:
             switch_branch(settings.project_dir, base_branch)
-            switch_branch(settings.project_dir, task.branch, base=base_branch)
-            active_branch = task.branch
-            group_tasks = []
+            switch_branch(settings.project_dir, spec.branch, base=base_branch)
+            active_branch = spec.branch
+            group_specs = []
 
-        gates = task.verify if task.verify is not None else base_gates
-        status = process_task(task, gates, state, settings, reporter, stack_name)
+        gates = spec.verify if spec.verify is not None else base_gates
+        status = process_spec(spec, gates, state, settings, reporter, stack_name)
         if status != "passed":
             state.save()
             reporter.summary()
-            reporter.run_halted(task.id)
+            reporter.run_halted(spec.id)
             return 1
 
-        if use_branching and task.branch is not None:
-            group_tasks.append(task)
-            next_task = tasks[i + 1] if i + 1 < len(tasks) else None
-            if next_task is None or next_task.branch != task.branch:
-                merged = _finish_feature_group(base_branch, task.branch,
-                                               group_tasks, settings, reporter)
+        if use_branching and spec.branch is not None:
+            group_specs.append(spec)
+            next_spec = specs[i + 1] if i + 1 < len(specs) else None
+            if next_spec is None or next_spec.branch != spec.branch:
+                merged = _finish_feature_group(base_branch, spec.branch,
+                                               group_specs, settings, reporter)
                 if not merged:
                     state.save()
                     reporter.summary()
-                    reporter.run_halted(f"merge of {task.branch}")
+                    reporter.run_halted(f"merge of {spec.branch}")
                     return 1
-                group_tasks = []
+                group_specs = []
 
     state.save()
     reporter.summary()

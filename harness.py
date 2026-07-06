@@ -2,7 +2,7 @@
 """Entry point for the agentic React coding harness.
 
 The implementation lives in the `harness_core` package, split by
-responsibility (config, frontmatter, tasks, state, environment, commands,
+responsibility (config, frontmatter, specs, state, environment, commands,
 claude, git, runner, cli). This file just wires `python3 harness.py` to the
 CLI. Stdlib only -- no pip install required.
 """

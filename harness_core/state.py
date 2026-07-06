@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .config import STATE_VERSION
-from .tasks import Task
+from .specs import Spec
 
 
 class State:
@@ -19,29 +19,29 @@ class State:
         if path.exists():
             data = json.loads(path.read_text(encoding="utf-8"))
         else:
-            data = {"version": STATE_VERSION, "tasks": {}}
-        data.setdefault("tasks", {})
+            data = {"version": STATE_VERSION, "specs": {}}
+        data.setdefault("specs", {})
         return cls(path, data)
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
 
-    def record(self, task_id: str) -> dict:
-        return self.data["tasks"].setdefault(task_id, {})
+    def record(self, spec_id: str) -> dict:
+        return self.data["specs"].setdefault(spec_id, {})
 
-    def is_passed(self, task: Task) -> bool:
-        rec = self.data["tasks"].get(task.id)
+    def is_passed(self, spec: Spec) -> bool:
+        rec = self.data["specs"].get(spec.id)
         return bool(
             rec
             and rec.get("status") == "passed"
-            and rec.get("content_hash") == task.content_hash
+            and rec.get("content_hash") == spec.content_hash
         )
 
-    def status_of(self, task: Task) -> str:
-        rec = self.data["tasks"].get(task.id)
+    def status_of(self, spec: Spec) -> str:
+        rec = self.data["specs"].get(spec.id)
         if not rec:
             return "pending"
-        if rec.get("content_hash") != task.content_hash:
+        if rec.get("content_hash") != spec.content_hash:
             return "changed"  # spec edited since last run -> will re-run
         return rec.get("status", "pending")

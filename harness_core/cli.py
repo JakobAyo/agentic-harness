@@ -12,10 +12,10 @@ from .config import Settings, env_defaults, load_dotenv
 from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
-from .runner import resolve_gates, run_tasks
+from .runner import resolve_gates, run_specs
 from .skills import sync_agent_skills
 from .state import State
-from .tasks import Task, load_tasks
+from .specs import Spec, load_specs
 from .telegram import TeeStream, TelegramNotifier
 
 
@@ -30,7 +30,7 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version",
                     version=f"%(prog)s {__version__}")
     ap.add_argument("--specs", default=defaults["specs"],
-                    help="Path to a task .md file or a directory of task .md files "
+                    help="Path to a spec .md file or a directory of spec .md files "
                          "(or set HARNESS_SPECS).")
     ap.add_argument("--project-dir", default=defaults["project_dir"],
                     help="Root of the project the agent edits (HARNESS_PROJECT_DIR).")
@@ -40,15 +40,21 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     help="Model for the acceptance-criteria review agent "
                          "(HARNESS_MODEL; default Opus 4.8).")
     ap.add_argument("--coding-model", default=defaults["coding_model"],
-                    help="Model used for the coding task (HARNESS_CODING_MODEL).")
+                    help="Model used for the coding itself (HARNESS_CODING_MODEL).")
     ap.add_argument("--no-review", dest="review", action="store_false",
                     default=defaults["review"],
                     help="Disable the acceptance-criteria review agent "
-                         "(or set HARNESS_REVIEW=0). Tasks then pass on gates alone.")
+                         "(or set HARNESS_REVIEW=0). Specs then pass on gates alone.")
     ap.add_argument("--review-panel", type=int, default=defaults["review_panel"],
                     help="Number of independent reviewers to run per attempt; the "
                          "overall verdict is PASS only on a majority PASS "
                          "(HARNESS_REVIEW_PANEL; default 1, matching a single reviewer).")
+    ap.add_argument("--no-structure-gate", dest="structure_gate", action="store_false",
+                    default=defaults["structure_gate"],
+                    help="Disable the file-structure gate that checks the coder "
+                         "followed the spec's `## Files` plan (or set "
+                         "HARNESS_STRUCTURE_GATE=0). Specs with no `## Files` "
+                         "section are unaffected either way.")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
@@ -61,7 +67,7 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                          "killed (HARNESS_GATE_TIMEOUT).")
     ap.add_argument("--allow-dirty", action="store_true",
                     help="Run even if the project's git tree has uncommitted changes "
-                         "(otherwise the harness refuses, since the first task's commit "
+                         "(otherwise the harness refuses, since the first spec's commit "
                          "would sweep them up).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode for the coder (HARNESS_PERMISSION_MODE).")
@@ -92,7 +98,7 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     help="Telegram bot token (HARNESS_TELEGRAM_TOKEN).")
     ap.add_argument("--telegram-chat-id", default=defaults["telegram_chat_id"],
                     help="Telegram chat id to send to (HARNESS_TELEGRAM_CHAT_ID).")
-    ap.add_argument("--list", action="store_true", help="List tasks + state and exit.")
+    ap.add_argument("--list", action="store_true", help="List specs + state and exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Show what would run (no model calls) and exit.")
     return ap
@@ -111,6 +117,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         coding_model=args.coding_model,
         review_enabled=args.review,
         review_panel=args.review_panel,
+        structure_gate_enabled=args.structure_gate,
         max_attempts=args.max_attempts,
         permission_mode=args.permission_mode,
         review_permission_mode=args.review_permission_mode,
@@ -125,15 +132,15 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     )
 
 
-def cmd_list(tasks: list[Task], state: State, reporter: Reporter) -> None:
-    reporter.task_list(tasks, state)
+def cmd_list(specs: list[Spec], state: State, reporter: Reporter) -> None:
+    reporter.spec_list(specs, state)
 
 
-def cmd_dry_run(tasks: list[Task], state: State, settings: Settings,
+def cmd_dry_run(specs: list[Spec], state: State, settings: Settings,
                 reporter: Reporter) -> None:
     base_gates = resolve_gates(settings)
     rows = []
-    for t in tasks:
+    for t in specs:
         gates = t.verify if t.verify is not None else base_gates
         status = state.status_of(t)
         action = "SKIP (passed)" if state.is_passed(t) else "RUN"
@@ -158,12 +165,12 @@ def main() -> int:
     settings = settings_from_args(args)
 
     try:
-        tasks = load_tasks(settings.specs)
+        specs = load_specs(settings.specs)
     except (FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    if not tasks:
-        print(f"error: no tasks found under {settings.specs}", file=sys.stderr)
+    if not specs:
+        print(f"error: no specs found under {settings.specs}", file=sys.stderr)
         return 2
 
     state = State.load(settings.state_path)
@@ -181,28 +188,28 @@ def main() -> int:
 
     try:
         if args.list:
-            cmd_list(tasks, state, reporter)
+            cmd_list(specs, state, reporter)
             return 0
 
         stack_name = resolve_profile(settings.project_dir, settings.stack).name
         gate_source = ("--verify/HARNESS_VERIFY" if settings.verify_override
                        else f"{stack_name} stack")
-        reporter.run_header(len(tasks), settings, gate_source)
+        reporter.run_header(len(specs), settings, gate_source)
 
-        # Warn if tasks relying on default gates would run with none configured.
+        # Warn if specs relying on default gates would run with none configured.
         if not settings.verify_override and not resolve_gates(settings):
             reporter.warn(
-                f"no default gates for this project (stack: {stack_name}). Tasks "
+                f"no default gates for this project (stack: {stack_name}). Specs "
                 "without their own `verify:` will run with NO checks -- set "
-                "HARNESS_VERIFY or add per-task verify:.")
+                "HARNESS_VERIFY or add per-spec verify:.")
 
         if args.dry_run:
-            cmd_dry_run(tasks, state, settings, reporter)
+            cmd_dry_run(specs, state, settings, reporter)
             return 0
 
         if (not args.allow_dirty and is_git_repo(settings.project_dir)
                 and not working_tree_clean(settings.project_dir)):
-            print("error: project git tree has uncommitted changes; the first task's "
+            print("error: project git tree has uncommitted changes; the first spec's "
                   "commit would sweep them up. Commit/stash them, or pass --allow-dirty.",
                   file=sys.stderr)
             return 2
@@ -220,7 +227,7 @@ def main() -> int:
         if synced:
             reporter.skills_synced(synced)
 
-        return run_tasks(tasks, state, settings, reporter)
+        return run_specs(specs, state, settings, reporter)
     finally:
         if notifier:
             notifier.close()  # flush the tail of the run to Telegram

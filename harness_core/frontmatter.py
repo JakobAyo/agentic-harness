@@ -1,4 +1,4 @@
-"""Minimal YAML-frontmatter parser (the subset used by task specs)."""
+"""Minimal YAML-frontmatter parser (the subset used by specs)."""
 
 from __future__ import annotations
 

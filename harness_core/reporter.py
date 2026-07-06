@@ -1,6 +1,6 @@
 """Terminal reporter: a single wrapper for all harness process output.
 
-Every line the harness prints about a run -- the header, per-task progress,
+Every line the harness prints about a run -- the header, per-spec progress,
 attempt/gate results, commits, and the final summary -- goes through a
 `Reporter`. Centralizing output here keeps `runner.py` / `cli.py` focused on
 control flow and gives a run one consistent, color-aware look.
@@ -46,7 +46,7 @@ def _fmt_dur(seconds: float) -> str:
 
 
 RULE_WIDTH = 68
-TITLE_WIDTH = 40  # how wide task titles get padded in the summary table
+TITLE_WIDTH = 40  # how wide spec titles get padded in the summary table
 
 
 class Reporter:
@@ -56,7 +56,7 @@ class Reporter:
         self.stream = stream if stream is not None else sys.stdout
         self.fancy = _color_enabled(self.stream) if color is None else color
         self._run_start = time.monotonic()
-        self._task_start = time.monotonic()
+        self._spec_start = time.monotonic()
         self._outcomes: list[dict] = []  # collected for the final summary
 
     # ----- low-level helpers ------------------------------------------- #
@@ -75,18 +75,19 @@ class Reporter:
 
     # ----- run-level --------------------------------------------------- #
 
-    def run_header(self, n_tasks: int, settings, gate_source: str | None = None) -> None:
+    def run_header(self, n_specs: int, settings, gate_source: str | None = None) -> None:
         self._run_start = time.monotonic()
         rows = [
-            ("", f"{n_tasks} task(s)"),
+            ("", f"{n_specs} spec(s)"),
             ("project", str(settings.project_dir)),
             ("model", settings.coding_model),
             ("review", settings.review_model if settings.review_enabled else "off"),
+            ("structure", "on" if settings.structure_gate_enabled else "off"),
             ("gates", gate_source or "auto"),
-            ("attempts", f"up to {settings.max_attempts} per task"),
+            ("attempts", f"up to {settings.max_attempts} per spec"),
             ("state", str(settings.state_dir)),
         ]
-        plain = [f"{label:<9}{val}" if label else val for label, val in rows]
+        plain = [f"{label:<10}{val}" if label else val for label, val in rows]
         title = " harness "
         col_w = max(max((len(p) for p in plain), default=0), len(title))
         inner = col_w + 2  # one space of padding on each side
@@ -100,7 +101,7 @@ class Reporter:
 
         self._w(self._c(top, "bold", "cyan"))
         for (label, val), text in zip(rows, plain):
-            body = (self._c(f"{label:<9}", "dim") + val if label
+            body = (self._c(f"{label:<10}", "dim") + val if label
                     else self._c(val, "bold"))
             pad = " " * (col_w - len(text))
             edge = self._c(bar, "cyan")
@@ -111,11 +112,11 @@ class Reporter:
     def run_passed(self) -> None:
         elapsed = _fmt_dur(time.monotonic() - self._run_start)
         mark = self._glyph("✅", "[OK]")
-        self._w(self._c(f"\nAll tasks passed {mark}", "bold", "green")
+        self._w(self._c(f"\nAll specs passed {mark}", "bold", "green")
                 + self._c(f"  ·  total {elapsed}", "dim"))
 
-    def run_halted(self, task_id: str) -> None:
-        self._w(self._c(f"\nRun halted at {task_id}.", "bold", "red")
+    def run_halted(self, spec_id: str) -> None:
+        self._w(self._c(f"\nRun halted at {spec_id}.", "bold", "red")
                 + self._c(" Fix and re-run to resume.", "dim"))
 
     def skills_synced(self, names: list[str]) -> None:
@@ -127,11 +128,11 @@ class Reporter:
         mark = self._glyph("⚠", "!")
         self._w(self._c(f"{mark} warning: ", "bold", "yellow") + self._c(text, "yellow"))
 
-    # ----- per-task ---------------------------------------------------- #
+    # ----- per-spec ---------------------------------------------------- #
 
-    def task_header(self, task, gates: list[str]) -> None:
-        self._task_start = time.monotonic()
-        label = f" {task.id} · {task.title} "
+    def spec_header(self, spec, gates: list[str]) -> None:
+        self._spec_start = time.monotonic()
+        label = f" {spec.id} · {spec.title} "
         fill = max(0, RULE_WIDTH - len(label) - 3)
         rule = ("━━━" + self._c(label, "bold") + self._c("━" * fill, "dim")
                 if self.fancy else "=== " + label.strip() + " " + "=" * fill)
@@ -139,13 +140,13 @@ class Reporter:
         gate_txt = ", ".join(gates) if gates else "(none)"
         self._w(self._c("   gates  ", "dim") + gate_txt)
 
-    def task_skipped(self, task) -> None:
+    def spec_skipped(self, spec) -> None:
         mark = self._glyph("⊘", "-")
         self._w("\n" + self._c(f"{mark} SKIP  ", "dim")
-                + f"{task.id} · {task.title}"
+                + f"{spec.id} · {spec.title}"
                 + self._c("  (already passed, spec unchanged)", "dim"))
         self._outcomes.append(
-            {"status": "skipped", "id": task.id, "title": task.title})
+            {"status": "skipped", "id": spec.id, "title": spec.title})
 
     def attempt_start(self, attempt: int, total: int, model: str) -> None:
         mark = self._glyph("⟳", ">")
@@ -172,20 +173,66 @@ class Reporter:
             self._w(f"     {mark} {self._c(cmd, 'red')}  {dur} "
                     f"(exit {code}) {arrow} {log_path}")
 
-    def review_start(self, model: str) -> None:
+    def review_start(self, model: str, panel_size: int = 1) -> None:
         mark = self._glyph("◆", "*")
-        self._w(self._c(f"     {mark} acceptance review", "magenta")
+        line = (self._c(f"     {mark} acceptance review", "magenta")
                 + self._c(f" · {model}", "dim"))
+        if panel_size > 1:
+            line += self._c(f" · panel of {panel_size}", "dim")
+        self._w(line)
 
-    def review_result(self, met: bool, elapsed: float, log_path) -> None:
-        dur = self._c(f"({_fmt_dur(elapsed)})", "dim")
+    def review_panel(self, verdicts) -> None:
+        """Per-lens ✓/✗ lines for a multi-reviewer panel, nested under the
+        review header. No-op for a lone reviewer (nothing with a distinct lens
+        to break down); failing lenses point at their own reviewer log.
+        """
+        lensed = [v for v in verdicts if v.lens]
+        if len(lensed) < 2:
+            return
+        for v in lensed:
+            if v.passed:
+                mark = self._c(self._glyph("✓", "ok"), "green")
+                self._w(f"       {mark} {v.lens}")
+            else:
+                mark = self._c(self._glyph("✗", "X"), "red")
+                arrow = self._glyph("→", "->")
+                self._w(f"       {mark} {self._c(v.lens, 'red')}  {arrow} {v.log_path}")
+
+    def review_result(self, met: bool, elapsed: float, log_path, verdicts=None) -> None:
+        verdicts = verdicts or []
+        is_panel = sum(1 for v in verdicts if v.lens) >= 2
+        detail = _fmt_dur(elapsed)
+        if is_panel:
+            passed = sum(1 for v in verdicts if v.passed)
+            detail += f" · {passed}/{len(verdicts)} passed"
+        dur = self._c(f"({detail})", "dim")
         if met:
             mark = self._c(self._glyph("✓", "ok"), "green")
             self._w(f"     {mark} acceptance criteria met  {dur}")
         else:
             mark = self._c(self._glyph("✗", "X"), "red")
+            line = f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  {dur}"
+            # A panel's failing lenses already carry their own logs above; only
+            # a lone reviewer needs the summary line to point at its log.
+            if not is_panel:
+                arrow = self._glyph("→", "->")
+                line += f" {arrow} {log_path}"
+            self._w(line)
+
+    def structure_start(self, model: str) -> None:
+        mark = self._glyph("◆", "*")
+        self._w(self._c(f"     {mark} structure gate", "magenta")
+                + self._c(f" · {model}", "dim"))
+
+    def structure_result(self, followed: bool, elapsed: float, log_path) -> None:
+        dur = self._c(f"({_fmt_dur(elapsed)})", "dim")
+        if followed:
+            mark = self._c(self._glyph("✓", "ok"), "green")
+            self._w(f"     {mark} file structure followed  {dur}")
+        else:
+            mark = self._c(self._glyph("✗", "X"), "red")
             arrow = self._glyph("→", "->")
-            self._w(f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  "
+            self._w(f"     {mark} {self._c('file structure NOT followed', 'red')}  "
                     f"{dur} {arrow} {log_path}")
 
     def committed(self, sha: str | None) -> None:
@@ -216,25 +263,25 @@ class Reporter:
             line += self._c(sha[:12], "yellow")
         self._w(line)
 
-    def task_passed(self, task, attempts: int) -> None:
-        elapsed = time.monotonic() - self._task_start
+    def spec_passed(self, spec, attempts: int) -> None:
+        elapsed = time.monotonic() - self._spec_start
         mark = self._c(self._glyph("✓", "[OK]"), "bold", "green")
         self._w(f"   {mark} "
-                + self._c(f"PASSED · {task.id}", "bold", "green")
+                + self._c(f"PASSED · {spec.id}", "bold", "green")
                 + self._c(f" · {attempts} attempt(s) · {_fmt_dur(elapsed)}", "dim"))
-        self._outcomes.append({"status": "passed", "id": task.id,
-                               "title": task.title, "attempts": attempts,
+        self._outcomes.append({"status": "passed", "id": spec.id,
+                               "title": spec.title, "attempts": attempts,
                                "elapsed": elapsed})
 
-    def task_failed(self, task, attempts: int, log_base) -> None:
-        elapsed = time.monotonic() - self._task_start
+    def spec_failed(self, spec, attempts: int, log_base) -> None:
+        elapsed = time.monotonic() - self._spec_start
         mark = self._c(self._glyph("✗", "[FAIL]"), "bold", "red")
         self._w(f"   {mark} "
-                + self._c(f"HALT · {task.id}", "bold", "red")
+                + self._c(f"HALT · {spec.id}", "bold", "red")
                 + self._c(f" · still failing after {attempts} attempt(s)", "dim"))
         self._w(self._c(f"     logs: {log_base}", "dim"))
-        self._outcomes.append({"status": "failed", "id": task.id,
-                               "title": task.title, "attempts": attempts,
+        self._outcomes.append({"status": "failed", "id": spec.id,
+                               "title": spec.title, "attempts": attempts,
                                "elapsed": elapsed})
 
     # ----- summary ----------------------------------------------------- #
@@ -267,17 +314,17 @@ class Reporter:
 
     # ----- non-run commands (--list / --dry-run) ----------------------- #
 
-    def task_list(self, tasks, state) -> None:
+    def spec_list(self, specs, state) -> None:
         self._w(self._c(f"{'STATUS':<10} {'ID':<12} TITLE", "bold"))
         colors = {"passed": "green", "failed": "red",
                   "changed": "yellow", "pending": "dim"}
-        for t in tasks:
+        for t in specs:
             status = state.status_of(t)
             self._w(f"{self._c(f'{status:<10}', colors.get(status, 'dim'))} "
                     f"{t.id:<12} {t.title}")
 
     def dry_run(self, rows: list[tuple]) -> None:
-        """rows: (action, task_id, status, gates) tuples."""
+        """rows: (action, spec_id, status, gates) tuples."""
         for action, tid, status, gates in rows:
             col = "dim" if action.startswith("SKIP") else "blue"
             self._w(f"  [{self._c(action, col)}] {tid} "

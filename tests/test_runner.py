@@ -16,7 +16,7 @@ from harness_core import runner
 from harness_core.config import Settings
 from harness_core.git import current_branch
 from harness_core.state import State
-from harness_core.tasks import Task
+from harness_core.specs import Spec
 
 
 class _RecordingReporter:
@@ -73,9 +73,9 @@ class RunGatesTests(unittest.TestCase):
         self.assertEqual(failed, [])
 
 
-class ReviewGatingByTaskTypeTests(unittest.TestCase):
-    """The reviewer runs only when both the global switch and the task's
-    resolved review weight (see harness_core.tasks.review_required) allow it.
+class ReviewGatingBySpecTypeTests(unittest.TestCase):
+    """The reviewer runs only when both the global switch and the spec's
+    resolved review weight (see harness_core.specs.review_required) allow it.
     """
 
     def _make_settings(self, review_enabled: bool, state_dir: Path) -> Settings:
@@ -88,6 +88,7 @@ class ReviewGatingByTaskTypeTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=review_enabled,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -101,12 +102,12 @@ class ReviewGatingByTaskTypeTests(unittest.TestCase):
             gate_timeout=60,
         )
 
-    def _run_process_task(self, task_type: str | None, review_enabled: bool):
+    def _run_process_spec(self, spec_type: str | None, review_enabled: bool):
         with tempfile.TemporaryDirectory() as d:
             state_dir = Path(d)
-            task = Task(
-                id="T-1", title="Do a thing", verify=["true"], body="",
-                path=state_dir / "T-1.md", content_hash="hash", type=task_type,
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "S-1.md", content_hash="hash", type=spec_type,
             )
             settings = self._make_settings(review_enabled, state_dir)
             state = State.load(settings.state_path)
@@ -116,29 +117,121 @@ class ReviewGatingByTaskTypeTests(unittest.TestCase):
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "is_git_repo", return_value=False), \
                  patch.object(runner, "review_acceptance",
-                               return_value=(True, "")) as review_mock:
-                status = runner.process_task(task, ["true"], state, settings, reporter)
+                               return_value=(True, "", [])) as review_mock:
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
 
             self.assertEqual(status, "passed")
             return review_mock
 
     def test_chore_skips_review_when_globally_enabled(self):
-        review_mock = self._run_process_task("chore", review_enabled=True)
+        review_mock = self._run_process_spec("chore", review_enabled=True)
         review_mock.assert_not_called()
 
     def test_feat_fix_debug_run_review_when_globally_enabled(self):
-        for task_type in ("feat", "fix", "debug"):
-            review_mock = self._run_process_task(task_type, review_enabled=True)
+        for spec_type in ("feat", "fix", "debug"):
+            review_mock = self._run_process_spec(spec_type, review_enabled=True)
             review_mock.assert_called_once()
 
     def test_absent_type_runs_review_when_globally_enabled(self):
-        review_mock = self._run_process_task(None, review_enabled=True)
+        review_mock = self._run_process_spec(None, review_enabled=True)
         review_mock.assert_called_once()
 
-    def test_global_switch_off_overrides_task_type(self):
-        for task_type in ("feat", "fix", "debug", "chore", None):
-            review_mock = self._run_process_task(task_type, review_enabled=False)
+    def test_global_switch_off_overrides_spec_type(self):
+        for spec_type in ("feat", "fix", "debug", "chore", None):
+            review_mock = self._run_process_spec(spec_type, review_enabled=False)
             review_mock.assert_not_called()
+
+
+class StructureGateTests(unittest.TestCase):
+    """The structure gate sits between the command gates and the acceptance
+    review: it runs only when enabled + a git repo + the spec declares an
+    enforceable `## Files`, and its FAIL short-circuits the acceptance review
+    (the escalation ladder)."""
+
+    _FILES_BODY = "## Files\n\n```text\nsrc/a.ts        -- MODIFY\n```\n"
+
+    def _make_settings(self, state_dir: Path, structure_enabled: bool = True,
+                       review_enabled: bool = True) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=Path("/tmp/project"),
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=review_enabled,
+            review_panel=1,
+            structure_gate_enabled=structure_enabled,
+            max_attempts=1,
+            permission_mode="acceptEdits",
+            review_permission_mode="plan",
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _run(self, *, structure_ret=(True, None), structure_enabled=True,
+             review_enabled=True, has_structure=True, body=None, spec_type=None):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"],
+                body=self._FILES_BODY if body is None else body,
+                path=state_dir / "S-1.md", content_hash="hash", type=spec_type,
+            )
+            settings = self._make_settings(state_dir, structure_enabled, review_enabled)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_claude", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=True), \
+                 patch.object(runner, "has_enforceable_structure",
+                               return_value=has_structure), \
+                 patch.object(runner, "review_structure",
+                               return_value=structure_ret) as struct_mock, \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, "", [])) as review_mock, \
+                 patch.object(runner, "git_commit", return_value="abc123def456"):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+            return status, struct_mock, review_mock
+
+    def test_structure_pass_lets_the_acceptance_review_run(self):
+        status, struct_mock, review_mock = self._run(structure_ret=(True, None))
+        self.assertEqual(status, "passed")
+        struct_mock.assert_called_once()
+        review_mock.assert_called_once()
+
+    def test_structure_fail_short_circuits_the_acceptance_review(self):
+        status, struct_mock, review_mock = self._run(
+            structure_ret=(False, "duplicated a.ts"))
+        self.assertEqual(status, "failed")
+        struct_mock.assert_called_once()
+        review_mock.assert_not_called()
+
+    def test_disabled_gate_skips_structure_but_still_reviews(self):
+        status, struct_mock, review_mock = self._run(structure_enabled=False)
+        self.assertEqual(status, "passed")
+        struct_mock.assert_not_called()
+        review_mock.assert_called_once()
+
+    def test_spec_without_a_files_section_skips_structure(self):
+        status, struct_mock, review_mock = self._run(
+            has_structure=False, body="## Goal\n\nno files section\n")
+        self.assertEqual(status, "passed")
+        struct_mock.assert_not_called()
+        review_mock.assert_called_once()
+
+    def test_chore_skips_both_structure_and_review(self):
+        status, struct_mock, review_mock = self._run(spec_type="chore")
+        self.assertEqual(status, "passed")
+        struct_mock.assert_not_called()
+        review_mock.assert_not_called()
 
 
 def _run_git(project_dir: Path, *args: str) -> subprocess.CompletedProcess:
@@ -159,9 +252,9 @@ def _init_repo(project_dir: Path) -> str:
 
 
 class FeatureBranchGroupingTests(unittest.TestCase):
-    """`run_tasks` groups consecutive same-`branch` tasks onto one feature
+    """`run_specs` groups consecutive same-`branch` specs onto one feature
     branch, always forked from the run's starting branch -- exercised
-    against a real temporary git repo (see task T-003).
+    against a real temporary git repo (see spec S-003).
     """
 
     def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
@@ -174,6 +267,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -189,8 +283,8 @@ class FeatureBranchGroupingTests(unittest.TestCase):
 
     def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
                             claude_bin, log_path, timeout, log_composition=False):
-        task_id = re.search(r"## Task: (\S+)", prompt).group(1)
-        (project_dir / f"{task_id}.txt").write_text(task_id, encoding="utf-8")
+        spec_id = re.search(r"## Spec: (\S+)", prompt).group(1)
+        (project_dir / f"{spec_id}.txt").write_text(spec_id, encoding="utf-8")
         return True, ""
 
     def _fake_git_commit(self, project_dir, message, spec_id, claude_bin="claude",
@@ -206,18 +300,18 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state_dir = Path(tmp) / "state"
             base_branch = _init_repo(project_dir)
 
-            tasks = [
-                Task(id="T-1", title="A1", verify=None, body="",
-                     path=project_dir / "T-1.md", content_hash="h1",
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
                      branch="feature/a"),
-                Task(id="T-2", title="A2", verify=None, body="",
-                     path=project_dir / "T-2.md", content_hash="h2",
+                Spec(id="S-2", title="A2", verify=None, body="",
+                     path=project_dir / "S-2.md", content_hash="h2",
                      branch="feature/a"),
-                Task(id="T-3", title="B1", verify=None, body="",
-                     path=project_dir / "T-3.md", content_hash="h3",
+                Spec(id="S-3", title="B1", verify=None, body="",
+                     path=project_dir / "S-3.md", content_hash="h3",
                      branch="feature/b"),
-                Task(id="T-4", title="B2", verify=None, body="",
-                     path=project_dir / "T-4.md", content_hash="h4",
+                Spec(id="S-4", title="B2", verify=None, body="",
+                     path=project_dir / "S-4.md", content_hash="h4",
                      branch="feature/b"),
             ]
 
@@ -229,7 +323,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit):
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
             # Each finished feature is merged back into base, so the run ends
@@ -237,19 +331,19 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             self.assertEqual(current_branch(project_dir), base_branch)
 
             # The base branch now carries every feature's work.
-            for name in ("T-1", "T-2", "T-3", "T-4"):
+            for name in ("S-1", "S-2", "S-3", "S-4"):
                 self.assertTrue((project_dir / f"{name}.txt").exists())
 
             # feature/b was forked from base *after* feature/a merged, so it
             # builds on top of feature/a -- the whole point of stacking.
             _run_git(project_dir, "checkout", "-q", "feature/b")
-            for name in ("T-1", "T-2", "T-3", "T-4"):
+            for name in ("S-1", "S-2", "S-3", "S-4"):
                 self.assertTrue((project_dir / f"{name}.txt").exists())
 
             # feature/a, merged before feature/b existed, has only group A.
             _run_git(project_dir, "checkout", "-q", "feature/a")
-            self.assertTrue((project_dir / "T-1.txt").exists())
-            self.assertFalse((project_dir / "T-3.txt").exists())
+            self.assertTrue((project_dir / "S-1.txt").exists())
+            self.assertFalse((project_dir / "S-3.txt").exists())
 
             # Each merge was --no-ff: base has one merge commit per feature.
             _run_git(project_dir, "checkout", "-q", base_branch)
@@ -263,11 +357,11 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state_dir = Path(tmp) / "state"
             base_branch = _init_repo(project_dir)
 
-            tasks = [
-                Task(id="T-1", title="A1", verify=None, body="",
-                     path=project_dir / "T-1.md", content_hash="h1"),
-                Task(id="T-2", title="A2", verify=None, body="",
-                     path=project_dir / "T-2.md", content_hash="h2"),
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1"),
+                Spec(id="S-2", title="A2", verify=None, body="",
+                     path=project_dir / "S-2.md", content_hash="h2"),
             ]
 
             settings = self._make_settings(project_dir, state_dir)
@@ -278,13 +372,13 @@ class FeatureBranchGroupingTests(unittest.TestCase):
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "switch_branch") as switch_mock:
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
             switch_mock.assert_not_called()
             self.assertEqual(current_branch(project_dir), base_branch)
-            self.assertTrue((project_dir / "T-1.txt").exists())
-            self.assertTrue((project_dir / "T-2.txt").exists())
+            self.assertTrue((project_dir / "S-1.txt").exists())
+            self.assertTrue((project_dir / "S-2.txt").exists())
 
     def test_halt_on_mid_group_failure_stops_further_branch_switches(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -293,26 +387,26 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state_dir = Path(tmp) / "state"
             _init_repo(project_dir)
 
-            tasks = [
-                Task(id="T-1", title="A1", verify=["check-T-1"], body="",
-                     path=project_dir / "T-1.md", content_hash="h1",
+            specs = [
+                Spec(id="S-1", title="A1", verify=["check-S-1"], body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
                      branch="feature/a"),
-                Task(id="T-2", title="A2", verify=["check-T-2"], body="",
-                     path=project_dir / "T-2.md", content_hash="h2",
+                Spec(id="S-2", title="A2", verify=["check-S-2"], body="",
+                     path=project_dir / "S-2.md", content_hash="h2",
                      branch="feature/a"),
-                Task(id="T-3", title="A3", verify=["check-T-3"], body="",
-                     path=project_dir / "T-3.md", content_hash="h3",
+                Spec(id="S-3", title="A3", verify=["check-S-3"], body="",
+                     path=project_dir / "S-3.md", content_hash="h3",
                      branch="feature/a"),
-                Task(id="T-4", title="B1", verify=["check-T-4"], body="",
-                     path=project_dir / "T-4.md", content_hash="h4",
+                Spec(id="S-4", title="B1", verify=["check-S-4"], body="",
+                     path=project_dir / "S-4.md", content_hash="h4",
                      branch="feature/b"),
-                Task(id="T-5", title="B2", verify=["check-T-5"], body="",
-                     path=project_dir / "T-5.md", content_hash="h5",
+                Spec(id="S-5", title="B2", verify=["check-S-5"], body="",
+                     path=project_dir / "S-5.md", content_hash="h5",
                      branch="feature/b"),
             ]
 
             def fake_run_command(cmd, cwd, log_path, timeout):
-                return (1, "boom") if cmd == "check-T-2" else (0, "ok")
+                return (1, "boom") if cmd == "check-S-2" else (0, "ok")
 
             settings = self._make_settings(project_dir, state_dir)
             state = State.load(settings.state_path)
@@ -322,21 +416,21 @@ class FeatureBranchGroupingTests(unittest.TestCase):
                  patch.object(runner, "run_command", side_effect=fake_run_command), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "switch_branch") as switch_mock:
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 1)
 
-            # T-1, before the mid-group failure, ran; nothing scheduled after
-            # T-2 (the halted task) did -- neither the rest of its own group
+            # S-1, before the mid-group failure, ran; nothing scheduled after
+            # S-2 (the halted spec) did -- neither the rest of its own group
             # nor the next feature group.
-            self.assertTrue((project_dir / "T-1.txt").exists())
-            self.assertFalse((project_dir / "T-3.txt").exists())
-            self.assertFalse((project_dir / "T-4.txt").exists())
-            self.assertFalse((project_dir / "T-5.txt").exists())
+            self.assertTrue((project_dir / "S-1.txt").exists())
+            self.assertFalse((project_dir / "S-3.txt").exists())
+            self.assertFalse((project_dir / "S-4.txt").exists())
+            self.assertFalse((project_dir / "S-5.txt").exists())
 
             # Only entering feature/a switched branches (base, then
             # feature/a); feature/b, the next group scheduled after the
-            # halted task, was never named in a switch_branch call.
+            # halted spec, was never named in a switch_branch call.
             switched_branches = [call.args[1] for call in switch_mock.call_args_list]
             self.assertEqual(switched_branches.count("feature/a"), 1)
             self.assertNotIn("feature/b", switched_branches)
@@ -351,9 +445,9 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             state_dir = Path(tmp) / "state"
             _init_repo(project_dir)
 
-            tasks = [
-                Task(id="T-1", title="A1", verify=None, body="",
-                     path=project_dir / "T-1.md", content_hash="h1",
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
                      branch="feature/a"),
             ]
 
@@ -366,16 +460,16 @@ class FeatureBranchGroupingTests(unittest.TestCase):
                  patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "merge_branch", return_value=None):
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 1)
             reporter.run_halted.assert_called_once()
 
 
 class FeatureCompletionDocsTests(unittest.TestCase):
-    """Once every task in a feature group passes, the harness updates
+    """Once every spec in a feature group passes, the harness updates
     CHANGELOG.md and makes one best-effort README.md attempt, committing the
-    result before the next group starts (see task T-004).
+    result before the next group starts (see spec S-004).
     """
 
     def _make_settings(self, project_dir: Path, state_dir: Path) -> Settings:
@@ -388,6 +482,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -403,7 +498,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
 
     def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
                             claude_bin, log_path, timeout, log_composition=False):
-        match = re.search(r"## Task: (\S+)", prompt)
+        match = re.search(r"## Spec: (\S+)", prompt)
         if match:
             (project_dir / f"{match.group(1)}.txt").write_text(match.group(1), encoding="utf-8")
         return True, ""
@@ -429,12 +524,12 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             _run_git(project_dir, "add", "CHANGELOG.md")
             _run_git(project_dir, "commit", "-q", "-m", "add changelog")
 
-            tasks = [
-                Task(id="T-1", title="A1", verify=None, body="",
-                     path=project_dir / "T-1.md", content_hash="h1",
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
                      branch="feature/a"),
-                Task(id="T-2", title="A2", verify=None, body="",
-                     path=project_dir / "T-2.md", content_hash="h2",
+                Spec(id="S-2", title="A2", verify=None, body="",
+                     path=project_dir / "S-2.md", content_hash="h2",
                      branch="feature/a"),
             ]
 
@@ -447,13 +542,13 @@ class FeatureCompletionDocsTests(unittest.TestCase):
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "update_changelog") as changelog_mock, \
                  patch.object(runner, "update_readme_best_effort") as readme_mock:
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
             changelog_mock.assert_called_once()
-            self.assertEqual(changelog_mock.call_args[0][1], tasks)
+            self.assertEqual(changelog_mock.call_args[0][1], specs)
             readme_mock.assert_called_once()
-            self.assertEqual(readme_mock.call_args[0][1], tasks)
+            self.assertEqual(readme_mock.call_args[0][1], specs)
 
     def test_branchless_run_never_touches_readme_or_changelog(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -462,11 +557,11 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             state_dir = Path(tmp) / "state"
             _init_repo(project_dir)
 
-            tasks = [
-                Task(id="T-1", title="A1", verify=None, body="",
-                     path=project_dir / "T-1.md", content_hash="h1"),
-                Task(id="T-2", title="A2", verify=None, body="",
-                     path=project_dir / "T-2.md", content_hash="h2"),
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1"),
+                Spec(id="S-2", title="A2", verify=None, body="",
+                     path=project_dir / "S-2.md", content_hash="h2"),
             ]
 
             settings = self._make_settings(project_dir, state_dir)
@@ -478,7 +573,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "update_changelog") as changelog_mock, \
                  patch.object(runner, "update_readme_best_effort") as readme_mock:
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
             changelog_mock.assert_not_called()
@@ -503,6 +598,7 @@ class FeatureMergeBackTests(unittest.TestCase):
             coding_model="coding-model",
             review_enabled=False,
             review_panel=1,
+            structure_gate_enabled=False,
             max_attempts=1,
             permission_mode="acceptEdits",
             review_permission_mode="plan",
@@ -521,18 +617,18 @@ class FeatureMergeBackTests(unittest.TestCase):
         _run_git(project_dir, "checkout", "-q", "-b", "feature/x")
         (project_dir / "a.txt").write_text("a", encoding="utf-8")
         _run_git(project_dir, "add", "a.txt")
-        _run_git(project_dir, "commit", "-q", "-m", "T-1 Add A\n\nSpec: T-1")
+        _run_git(project_dir, "commit", "-q", "-m", "S-1 Add A\n\nSpec: S-1")
         (project_dir / "b.txt").write_text("b", encoding="utf-8")
         _run_git(project_dir, "add", "b.txt")
-        _run_git(project_dir, "commit", "-q", "-m", "T-2 Add B\n\nSpec: T-2")
+        _run_git(project_dir, "commit", "-q", "-m", "S-2 Add B\n\nSpec: S-2")
         return base_branch
 
-    def _tasks(self, project_dir: Path) -> list[Task]:
+    def _specs(self, project_dir: Path) -> list[Spec]:
         return [
-            Task(id="T-1", title="Add A", verify=None, body="",
-                 path=project_dir / "T-1.md", content_hash="h1", branch="feature/x"),
-            Task(id="T-2", title="Add B", verify=None, body="",
-                 path=project_dir / "T-2.md", content_hash="h2", branch="feature/x"),
+            Spec(id="S-1", title="Add A", verify=None, body="",
+                 path=project_dir / "S-1.md", content_hash="h1", branch="feature/x"),
+            Spec(id="S-2", title="Add B", verify=None, body="",
+                 path=project_dir / "S-2.md", content_hash="h2", branch="feature/x"),
         ]
 
     def test_successful_merge_lands_the_branch_on_base_and_reports_it(self):
@@ -541,7 +637,7 @@ class FeatureMergeBackTests(unittest.TestCase):
             project_dir.mkdir()
             state_dir = Path(tmp) / "state"
             base_branch = self._feature_branch_with_commits(project_dir)
-            tasks = self._tasks(project_dir)
+            specs = self._specs(project_dir)
             settings = self._make_settings(project_dir, state_dir)
             reporter = MagicMock()
 
@@ -549,7 +645,7 @@ class FeatureMergeBackTests(unittest.TestCase):
                  patch.object(runner, "update_readme_best_effort"), \
                  patch.object(runner, "git_commit", return_value=None):
                 ok = runner._finish_feature_group(
-                    base_branch, "feature/x", tasks, settings, reporter)
+                    base_branch, "feature/x", specs, settings, reporter)
 
             self.assertTrue(ok)
             # Merge landed on base and left us there.
@@ -571,7 +667,7 @@ class FeatureMergeBackTests(unittest.TestCase):
             project_dir.mkdir()
             state_dir = Path(tmp) / "state"
             base_branch = self._feature_branch_with_commits(project_dir)
-            tasks = self._tasks(project_dir)
+            specs = self._specs(project_dir)
             settings = self._make_settings(project_dir, state_dir)
             reporter = MagicMock()
 
@@ -580,7 +676,7 @@ class FeatureMergeBackTests(unittest.TestCase):
                  patch.object(runner, "git_commit", return_value=None), \
                  patch.object(runner, "merge_branch", return_value=None):
                 ok = runner._finish_feature_group(
-                    base_branch, "feature/x", tasks, settings, reporter)
+                    base_branch, "feature/x", specs, settings, reporter)
 
             self.assertFalse(ok)
             reporter.feature_merged.assert_not_called()

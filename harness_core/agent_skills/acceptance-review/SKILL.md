@@ -1,6 +1,6 @@
 ---
 name: acceptance-review
-description: Methodology for judging whether a coding change fully and correctly satisfies a task's acceptance criteria. Use when reviewing another agent's uncommitted work against acceptance criteria and deciding a PASS/FAIL verdict — especially detecting gamed tests and shortcuts that pass gates without solving the task. Invoked by the agentic-harness acceptance reviewer.
+description: Methodology for judging whether a coding change fully and correctly satisfies a spec's acceptance criteria. Use when reviewing another agent's uncommitted work against acceptance criteria and deciding a PASS/FAIL verdict — especially detecting gamed tests and shortcuts that pass gates without solving the spec. Invoked by the agentic-harness acceptance reviewer.
 metadata:
   author: Jakob
   version: 1.0.0
@@ -8,7 +8,7 @@ metadata:
 
 # Acceptance review
 
-How to decide whether every acceptance criterion in a task is genuinely met by
+How to decide whether every acceptance criterion in a spec is genuinely met by
 the current (uncommitted) state of the code. All automated gates (lint/test/
 build) have already passed — green gates do NOT prove the criteria are met.
 
@@ -16,8 +16,8 @@ build) have already passed — green gates do NOT prove the criteria are met.
 
 - Inspect the current working tree. The coder's changes are NOT yet committed; `git status` and `git diff HEAD` show exactly what changed.
 - Read whatever files you need to confirm each acceptance criterion against the actual code and tests.
-- Judge ONLY the task's functional sections (Goal, Acceptance Criteria). Do not invent new requirements, and do not demand anything listed as out of scope.
-- Treat any technical or implementation-notes section as advisory context for the coder, not as additional requirements — never fail a task for missing something that appears only there.
+- Judge ONLY the spec's functional sections (Goal, Acceptance Criteria). Do not invent new requirements, and do not demand anything listed as out of scope.
+- Treat any technical or implementation-notes section as advisory context for the coder, not as additional requirements — never fail a spec for missing something that appears only there. (Adherence to the `## Files` plan is enforced separately by the harness's structure gate, so do not police file placement here.)
 - Be strict but fair: treat a criterion as met only when you can point to concrete evidence in the code or tests.
 
 ## Tests must genuinely exercise the behaviour
@@ -35,7 +35,7 @@ dodge a requirement rather than solving it.
 
 ## Review lenses
 
-When several reviewers judge one task in parallel, each weighs one lens most
+When several reviewers judge one spec in parallel, each weighs one lens most
 heavily (while still judging every criterion):
 
 - **correctness** — does the implementation genuinely satisfy each criterion, with no logic errors, missed edge cases, or criteria only partially met?

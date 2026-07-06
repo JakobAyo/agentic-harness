@@ -1,15 +1,15 @@
 """Environment detection: stack profile + default verification gates.
 
-The harness's only real stack dependency is *"what commands prove a task is
+The harness's only real stack dependency is *"what commands prove a spec is
 done"* -- and that is just a list of shell strings. This module turns a
 project directory into a sensible *default* list of those commands by detecting
 the stack from marker files (``package.json`` -> node, ``Cargo.toml`` -> rust,
 ``go.mod`` -> go, ...).
 
-The result is only a default. The final gates for a task are resolved in
+The result is only a default. The final gates for a spec are resolved in
 ``runner.resolve_gates`` with this precedence (highest first):
 
-    per-task ``verify:`` frontmatter  >  --verify / HARNESS_VERIFY  >
+    per-spec ``verify:`` frontmatter  >  --verify / HARNESS_VERIFY  >
     auto-detected profile  >  generic fallback (no gates)
 
 So a common stack runs with zero configuration, and anything exotic is one

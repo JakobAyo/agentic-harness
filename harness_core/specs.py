@@ -1,4 +1,4 @@
-"""Task model + spec loading."""
+"""Spec model + spec loading."""
 
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ VALID_TYPES = {"feat", "fix", "chore", "debug"}
 _NO_REVIEW_TYPES = {"chore"}
 
 
-def review_required(task_type: str | None) -> bool:
-    """Whether the acceptance-review agent should run for this task type."""
-    return task_type not in _NO_REVIEW_TYPES
+def review_required(spec_type: str | None) -> bool:
+    """Whether the acceptance-review agent should run for this spec type."""
+    return spec_type not in _NO_REVIEW_TYPES
 
 
 @dataclass
-class Task:
+class Spec:
     id: str
     title: str
     verify: list[str] | None  # None => use harness default gates
@@ -41,8 +41,8 @@ def _as_list(value) -> list[str]:
     return [str(v) for v in value]
 
 
-def load_tasks(specs: Path) -> list[Task]:
-    """Load tasks from a single .md file or a directory of .md files.
+def load_specs(specs: Path) -> list[Spec]:
+    """Load specs from a single .md file or a directory of .md files.
 
     In a directory, files are run in sorted filename order. Use numeric
     prefixes (001-..., 002-...) to control ordering. TEMPLATE.md and files
@@ -58,14 +58,14 @@ def load_tasks(specs: Path) -> list[Task]:
     else:
         raise FileNotFoundError(f"specs path not found: {specs}")
 
-    tasks: list[Task] = []
+    specs: list[Spec] = []
     seen_ids: set[str] = set()
     for p in files:
         raw = p.read_text(encoding="utf-8")
         meta, body = parse_frontmatter(raw)
         tid = str(meta.get("id") or p.stem)
         if tid in seen_ids:
-            raise ValueError(f"duplicate task id '{tid}' (in {p})")
+            raise ValueError(f"duplicate spec id '{tid}' (in {p})")
         seen_ids.add(tid)
 
         verify_raw = meta.get("verify")
@@ -74,22 +74,22 @@ def load_tasks(specs: Path) -> list[Task]:
         verify = None if verify_raw in (None, "") else _as_list(verify_raw)
 
         type_raw = meta.get("type")
-        task_type = str(type_raw).strip().lower() if type_raw else None
-        if task_type not in VALID_TYPES:
-            task_type = None
+        spec_type = str(type_raw).strip().lower() if type_raw else None
+        if spec_type not in VALID_TYPES:
+            spec_type = None
 
         branch_raw = meta.get("branch")
         branch = str(branch_raw).strip() if branch_raw else None
         branch = branch or None
 
-        tasks.append(Task(
+        specs.append(Spec(
             id=tid,
             title=str(meta.get("title") or tid),
             verify=verify,
             body=body,
             path=p,
             content_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-            type=task_type,
+            type=spec_type,
             branch=branch,
         ))
-    return tasks
+    return specs

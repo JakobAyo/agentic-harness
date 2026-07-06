@@ -1,0 +1,241 @@
+"""Unit tests for `harness_core.structure` -- the file-structure gate.
+
+Run with:  python -m unittest discover -s tests
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from harness_core.config import DEFAULT_REVIEW_PERMISSION_MODE
+from harness_core.specs import Spec
+from harness_core.structure import (
+    FilesSection,
+    compare,
+    has_enforceable_structure,
+    parse_files_section,
+    review_structure,
+)
+
+# The exact example tree shipped in specs/TEMPLATE.md.
+TEMPLATE_TREE = """\
+src/
+├── lib/
+│   ├── schedule.ts                 -- MODIFY   add the recurring-event branch
+│   └── ics/
+│       ├── builder.ts              -- ADD      new .ics builder
+│       └── builder.test.ts         -- ADD      golden-file cases
+└── app/
+    └── api/
+        └── generate/
+            └── route.ts            -- MODIFY   call the new builder"""
+
+
+def _body_with_files(tree: str, heading: str = "## Files (technical — enforced by the structure gate)") -> str:
+    return (
+        "## Goal\n\ndo the thing\n\n"
+        f"{heading}\n\nsome prose\n\n"
+        f"```text\n{tree}\n```\n\n"
+        "## Implementation Notes\n\nnotes here\n"
+    )
+
+
+class ParseFilesSectionTests(unittest.TestCase):
+    def test_reconstructs_full_paths_and_tags_from_the_template_tree(self):
+        section = parse_files_section(_body_with_files(TEMPLATE_TREE))
+        self.assertIsNotNone(section)
+        self.assertEqual(
+            section.tagged,
+            [
+                ("src/lib/schedule.ts", "MODIFY"),
+                ("src/lib/ics/builder.ts", "ADD"),
+                ("src/lib/ics/builder.test.ts", "ADD"),
+                ("src/app/api/generate/route.ts", "MODIFY"),
+            ],
+        )
+
+    def test_all_paths_holds_every_file_but_no_directories(self):
+        section = parse_files_section(_body_with_files(TEMPLATE_TREE))
+        self.assertEqual(
+            section.all_paths,
+            {
+                "src/lib/schedule.ts",
+                "src/lib/ics/builder.ts",
+                "src/lib/ics/builder.test.ts",
+                "src/app/api/generate/route.ts",
+            },
+        )
+        # Directories (lib/, ics/, app/, ...) are not files and must not appear.
+        self.assertNotIn("src/lib", section.all_paths)
+        self.assertNotIn("src", section.all_paths)
+
+    def test_untagged_context_files_are_known_but_not_tagged(self):
+        tree = (
+            "src/\n"
+            "├── lib/\n"
+            "│   ├── a.ts        -- MODIFY\n"
+            "│   └── b.ts        -- ADD\n"
+            "└── config.ts\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        self.assertEqual(section.tagged,
+                         [("src/lib/a.ts", "MODIFY"), ("src/lib/b.ts", "ADD")])
+        # The untagged context file is tracked so a later change to it is not
+        # mistaken for an undeclared surprise.
+        self.assertIn("src/config.ts", section.all_paths)
+
+    def test_returns_none_without_a_files_section(self):
+        self.assertIsNone(parse_files_section("## Goal\n\nno files section here\n"))
+
+    def test_returns_none_when_section_has_no_fenced_block(self):
+        body = "## Files\n\njust prose, no tree fence\n\n## Next\n"
+        self.assertIsNone(parse_files_section(body))
+
+    def test_matches_the_old_advisory_heading_too(self):
+        # Back-compat: specs written before the rename still parse.
+        section = parse_files_section(
+            _body_with_files(TEMPLATE_TREE, heading="## Files (technical — advisory)"))
+        self.assertIsNotNone(section)
+        self.assertEqual(len(section.tagged), 4)
+
+    def test_has_enforceable_structure(self):
+        self.assertTrue(has_enforceable_structure(_body_with_files(TEMPLATE_TREE)))
+        self.assertFalse(has_enforceable_structure("## Goal\n\nnothing\n"))
+        # A section with a tree but no change tags is not enforceable.
+        self.assertFalse(has_enforceable_structure(
+            _body_with_files("src/\n└── a.ts\n")))
+
+
+class CompareTests(unittest.TestCase):
+    def _section(self) -> FilesSection:
+        tree = (
+            "src/\n"
+            "├── lib/\n"
+            "│   ├── a.ts        -- MODIFY\n"
+            "│   └── b.ts        -- ADD\n"
+            "└── config.ts\n"
+        )
+        return parse_files_section(_body_with_files(tree))
+
+    def test_clean_when_every_tag_is_satisfied_and_nothing_undeclared(self):
+        report = compare(self._section(),
+                         {"src/lib/a.ts": "M", "src/lib/b.ts": "A"})
+        self.assertTrue(report.clean)
+        self.assertEqual(len(report.satisfied), 2)
+        self.assertEqual(report.unmet, [])
+        self.assertEqual(report.undeclared, [])
+
+    def test_untouched_declared_file_is_unmet(self):
+        report = compare(self._section(), {"src/lib/a.ts": "M"})
+        self.assertFalse(report.clean)
+        self.assertIn(("src/lib/b.ts", "ADD", "untouched"), report.unmet)
+
+    def test_wrong_status_for_a_tag_is_unmet(self):
+        # a.ts was tagged MODIFY but shows up as a brand-new add.
+        report = compare(self._section(),
+                         {"src/lib/a.ts": "A", "src/lib/b.ts": "A"})
+        self.assertFalse(report.clean)
+        self.assertIn(("src/lib/a.ts", "MODIFY", "A"), report.unmet)
+
+    def test_untagged_context_file_change_is_not_undeclared(self):
+        report = compare(self._section(),
+                         {"src/lib/a.ts": "M", "src/lib/b.ts": "A",
+                          "src/config.ts": "M"})
+        self.assertTrue(report.clean)
+        self.assertEqual(report.undeclared, [])
+
+    def test_a_file_outside_the_plan_is_flagged_undeclared(self):
+        report = compare(self._section(),
+                         {"src/lib/a.ts": "M", "src/lib/b.ts": "A",
+                          "src/sneaky.ts": "A"})
+        self.assertFalse(report.clean)
+        self.assertIn(("src/sneaky.ts", "A"), report.undeclared)
+
+
+class ReviewStructureTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.structure.log"
+        self.body = _body_with_files(
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── b.ts        -- ADD\n"
+        )
+
+    def _spec(self, body: str) -> Spec:
+        return Spec(id="S-1", title="t", verify=None, body=body,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+
+    def _run(self, changeset, agent_verdict=None):
+        """Run review_structure with a fake changeset and (optionally) a fake
+        agent verdict; returns (result, run_capped_mock)."""
+        def fake_run_capped(cmd, **kwargs):
+            raw = json.dumps({"result": agent_verdict[1], "is_error": not agent_verdict[0]})
+            return 0, raw, "", False
+
+        with patch("harness_core.structure.changed_paths", return_value=changeset), \
+             patch("harness_core.claude.run_capped",
+                   side_effect=fake_run_capped) as capped:
+            result = review_structure(
+                self._spec(self.body), Path("/tmp/project"), "claude-opus-4-8",
+                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+            )
+        return result, capped
+
+    def test_no_files_section_passes_without_touching_git_or_agent(self):
+        changed = MagicMock()
+        with patch("harness_core.structure.changed_paths", changed), \
+             patch("harness_core.claude.run_capped") as capped:
+            ok, feedback = review_structure(
+                self._spec("## Goal\n\nno files here\n"), Path("/tmp/project"),
+                "claude-opus-4-8", DEFAULT_REVIEW_PERMISSION_MODE, "claude",
+                self.log_path,
+            )
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        changed.assert_not_called()  # never even diffed
+        capped.assert_not_called()   # never spent an agent
+
+    def test_clean_changeset_passes_deterministically_without_an_agent(self):
+        (ok, feedback), capped = self._run({"src/a.ts": "M", "src/b.ts": "A"})
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        capped.assert_not_called()  # free pass -- the diff already matched
+
+    def test_discrepancy_then_agent_pass(self):
+        (ok, feedback), capped = self._run(
+            {"src/a.ts": "M", "src/b.ts": "A", "extra.ts": "A"},
+            agent_verdict=(True, "the extra file is a benign helper\nVERDICT: PASS"),
+        )
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        capped.assert_called_once()  # the agent was consulted
+
+    def test_discrepancy_then_agent_fail_returns_evidence_and_findings(self):
+        (ok, feedback), _ = self._run(
+            {"src/a.ts": "A", "dup/a.ts": "A"},  # a.ts duplicated, not modified
+            agent_verdict=(True, "a.ts was duplicated under dup/\nVERDICT: FAIL"),
+        )
+        self.assertFalse(ok)
+        # Deterministic evidence is included for the coder...
+        self.assertIn("src/a.ts", feedback)
+        self.assertIn("src/b.ts", feedback)  # untouched ADD target
+        # ...alongside the agent's findings.
+        self.assertIn("duplicated", feedback)
+
+    def test_agent_without_a_verdict_line_is_treated_as_not_followed(self):
+        (ok, feedback), _ = self._run(
+            {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"},
+            agent_verdict=(True, "hmm, I am not sure and forgot to vote"),
+        )
+        self.assertFalse(ok)
+        self.assertIn("did not emit a clear VERDICT", feedback)
+
+
+if __name__ == "__main__":
+    unittest.main()
