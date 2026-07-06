@@ -66,7 +66,7 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
     """
     before = _head(project_dir)
     prompt = (
-        f'"@git-committer (agent)" commit the current changes ({message}). '
+        f'"commit the current changes ({message}). '
         f"Append this trailer verbatim to the commit message, as its own "
         f"paragraph after a blank line: Spec: {spec_id}"
     )
