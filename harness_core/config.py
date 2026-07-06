@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from .driver import ClaudeDriver, get_driver
+from .driver import ClaudeDriver, PiDriver, get_driver
 
 # --------------------------------------------------------------------------- #
 # Built-in defaults
@@ -121,8 +121,12 @@ def env_defaults() -> dict:
     """Resolve every env-overridable default (call after load_dotenv).
 
     `HARNESS_DRIVER` is resolved first since it decides the fallback defaults
-    for the model/bin knobs below -- an unknown driver name fails fast here
+    for `model`/`coding_model` below -- an unknown driver name fails fast here
     (see `.driver.get_driver`) rather than silently falling back to `claude`.
+    Knobs meaningful to only one driver (permission modes, tool allowlists,
+    each driver's own bin) are resolved unconditionally from their owning
+    driver class so both are always available regardless of which is active;
+    `cli.settings_from_args` picks the one that matches `driver_name`.
     """
     driver_name = env_str("HARNESS_DRIVER", DEFAULT_DRIVER)
     drv = get_driver(driver_name)
@@ -138,11 +142,18 @@ def env_defaults() -> dict:
         "review_panel": max(1, env_int("HARNESS_REVIEW_PANEL", DEFAULT_REVIEW_PANEL)),
         "structure_gate": env_bool("HARNESS_STRUCTURE_GATE", DEFAULT_STRUCTURE_GATE),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
+        # These two knob pairs are each meaningful to only one driver --
+        # permission modes to `claude`, tool allowlists to `pi` -- so their
+        # defaults always come from that specific driver class, never the
+        # active `drv`, which may be the other one.
         "permission_mode": env_str("HARNESS_PERMISSION_MODE",
-                                   drv.default_permission_modes["write"]),
+                                   ClaudeDriver.default_permission_modes["write"]),
         "review_permission_mode": env_str("HARNESS_REVIEW_PERMISSION_MODE",
-                                          drv.default_permission_modes["read"]),
-        "claude_bin": env_str("HARNESS_CLAUDE_BIN", drv.default_bin),
+                                          ClaudeDriver.default_permission_modes["read"]),
+        "coder_tools": env_str("HARNESS_CODER_TOOLS", PiDriver.default_tools["write"]),
+        "review_tools": env_str("HARNESS_REVIEW_TOOLS", PiDriver.default_tools["read"]),
+        "claude_bin": env_str("HARNESS_CLAUDE_BIN", ClaudeDriver.default_bin),
+        "pi_bin": env_str("HARNESS_PI_BIN", PiDriver.default_bin),
         "package_manager": env_str("HARNESS_PACKAGE_MANAGER", DEFAULT_PACKAGE_MANAGER),
         "stack": env_str("HARNESS_STACK", DEFAULT_STACK),
         # Negative values are nonsensical thresholds; treat them as off, same

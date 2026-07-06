@@ -62,7 +62,43 @@ class ClaudeDriver:
         return (not is_error), result_text
 
 
-_DRIVERS = {"claude": ClaudeDriver}
+class PiDriver:
+    """The `pi` CLI (the pi headless coding agent), via `pi -p` print mode."""
+
+    name = "pi"
+    default_bin = "pi"
+    skills_dir_name = ".pi"
+    default_review_model = "deepseek/deepseek-v4-pro"
+    default_coding_model = "deepseek/deepseek-v4-flash"
+
+    # pi has no interactive permission prompts -- in print mode it runs its
+    # tools unattended -- so "who may edit" is expressed as a `--tools`
+    # allowlist instead of a permission mode. Empty ("write") leaves pi's
+    # built-in tool defaults in place; the reviewer ("read") gets a read-only
+    # set so it can inspect but never mutate the tree.
+    default_tools = {"write": "", "read": "read,grep,find,ls"}
+
+    def __init__(self, tools: dict[str, str] | None = None):
+        self.tools = {**self.default_tools, **(tools or {})}
+
+    def build_cmd(self, prompt: str, model: str, access: str, bin: str) -> list[str]:
+        cmd = [bin, "-p", prompt, "--model", model, "--approve", "--no-session"]
+        allowlist = self.tools[access]
+        if allowlist:
+            cmd += ["--tools", allowlist]
+        return cmd
+
+    def parse_result(self, returncode: int, raw: str, timed_out: bool,
+                     timeout: int) -> tuple[bool, str]:
+        """pi prints its final assistant text straight to stdout in print
+        mode -- there is no JSON envelope to unwrap, so success is just a
+        clean exit code."""
+        if timed_out:
+            return False, f"agent exceeded the {timeout}s time limit and was killed"
+        return (returncode == 0), raw
+
+
+_DRIVERS = {"claude": ClaudeDriver, "pi": PiDriver}
 
 
 def get_driver(name: str):

@@ -71,14 +71,23 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                          "(otherwise the harness refuses, since the first spec's commit "
                          "would sweep them up).")
     ap.add_argument("--driver", default=defaults["driver"],
-                    help="Backend that invokes the coding agent (HARNESS_DRIVER; "
-                         "default: claude).")
+                    help="Backend that invokes the coding agent: claude | pi "
+                         "(HARNESS_DRIVER; default: claude).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode for the coder (HARNESS_PERMISSION_MODE).")
     ap.add_argument("--review-permission-mode", default=defaults["review_permission_mode"],
                     help="claude --permission-mode for the read-only acceptance reviewer "
                          "(HARNESS_REVIEW_PERMISSION_MODE); must not allow edits.")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
+    ap.add_argument("--coder-tools", default=defaults["coder_tools"],
+                    help="pi --tools allowlist for the coder (HARNESS_CODER_TOOLS). "
+                         "Empty (default) keeps pi's built-in tools.")
+    ap.add_argument("--review-tools", default=defaults["review_tools"],
+                    help="pi --tools allowlist for the read-only acceptance reviewer "
+                         "(HARNESS_REVIEW_TOOLS; default 'read,grep,find,ls'); must not "
+                         "allow edits.")
+    ap.add_argument("--pi-bin", default=defaults["pi_bin"],
+                    help="pi binary (HARNESS_PI_BIN).")
     ap.add_argument("--stack", default=defaults["stack"],
                     help="Force a stack profile instead of auto-detecting (HARNESS_STACK). "
                          "One of: auto | " + " | ".join(known_stacks()) + ".")
@@ -113,10 +122,21 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     state_dir = (Path(args.state_dir).resolve() if args.state_dir
                  else project_dir / ".harness")
     driver_cls = get_driver(args.driver)
-    driver = driver_cls(permission_modes={
-        "write": args.permission_mode,
-        "read": args.review_permission_mode,
-    })
+    # Each driver expresses "who may edit" differently -- claude via a
+    # permission mode, pi via a tool allowlist -- so the role config and the
+    # resolved bin are picked per driver rather than threaded generically.
+    if args.driver == "pi":
+        driver = driver_cls(tools={
+            "write": args.coder_tools,
+            "read": args.review_tools,
+        })
+        bin = args.pi_bin
+    else:
+        driver = driver_cls(permission_modes={
+            "write": args.permission_mode,
+            "read": args.review_permission_mode,
+        })
+        bin = args.claude_bin
     return Settings(
         specs=Path(args.specs).resolve(),
         project_dir=project_dir,
@@ -129,7 +149,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         structure_gate_enabled=args.structure_gate,
         max_attempts=args.max_attempts,
         driver=driver,
-        claude_bin=args.claude_bin,
+        claude_bin=bin,
         package_manager=args.package_manager,
         stack=args.stack,
         min_coverage=args.min_coverage,
@@ -230,11 +250,12 @@ def main() -> int:
                   file=sys.stderr)
             return 2
 
-        # Preflight: the claude binary must be runnable.
+        # Preflight: the active driver's binary must be runnable.
+        bin_flag = "--pi-bin" if args.driver == "pi" else "--claude-bin"
         if subprocess.run([settings.claude_bin, "--version"],
                           capture_output=True, text=True).returncode != 0:
             print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
-                  "Claude Code or pass --claude-bin.", file=sys.stderr)
+                  f"the '{args.driver}' driver's CLI or pass {bin_flag}.", file=sys.stderr)
             return 2
 
         # Deliver bundled skills so the headless agents (cwd=project-dir) can

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import unittest
 
-from harness_core.driver import ClaudeDriver, get_driver
+from harness_core.driver import ClaudeDriver, PiDriver, get_driver
 
 
 class ClaudeDriverBuildCmdTests(unittest.TestCase):
@@ -87,10 +87,75 @@ class GetDriverTests(unittest.TestCase):
     def test_returns_the_claude_driver_class(self):
         self.assertIs(get_driver("claude"), ClaudeDriver)
 
+    def test_returns_the_pi_driver_class(self):
+        self.assertIs(get_driver("pi"), PiDriver)
+
     def test_unknown_driver_raises_a_clear_error(self):
         with self.assertRaises(ValueError) as ctx:
             get_driver("bogus")
         self.assertIn("bogus", str(ctx.exception))
+
+
+class PiDriverBuildCmdTests(unittest.TestCase):
+    def test_write_access_leaves_pis_built_in_tools_in_place(self):
+        driver = PiDriver()
+        cmd = driver.build_cmd("do the thing", "deepseek/deepseek-v4-flash", "write", "pi")
+
+        self.assertEqual(cmd[0], "pi")
+        self.assertEqual(cmd[cmd.index("-p") + 1], "do the thing")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "deepseek/deepseek-v4-flash")
+        self.assertIn("--approve", cmd)
+        self.assertIn("--no-session", cmd)
+        self.assertNotIn("--tools", cmd)
+        self.assertNotIn("--permission-mode", cmd)
+        self.assertNotIn("--output-format", cmd)
+
+    def test_read_access_adds_the_read_only_tools_allowlist(self):
+        driver = PiDriver()
+        cmd = driver.build_cmd("review this", "deepseek/deepseek-v4-pro", "read", "pi")
+
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "read,grep,find,ls")
+
+    def test_custom_tools_override_the_defaults_per_role(self):
+        driver = PiDriver(tools={"read": "read,ls"})
+
+        write_cmd = driver.build_cmd("do it", "model", "write", "pi")
+        read_cmd = driver.build_cmd("review", "model", "read", "pi")
+
+        self.assertNotIn("--tools", write_cmd)
+        self.assertEqual(read_cmd[read_cmd.index("--tools") + 1], "read,ls")
+
+    def test_bin_argument_is_used_as_the_executable(self):
+        driver = PiDriver()
+        cmd = driver.build_cmd("x", "model", "write", "/opt/pi/pi")
+
+        self.assertEqual(cmd[0], "/opt/pi/pi")
+
+
+class PiDriverParseResultTests(unittest.TestCase):
+    def test_clean_exit_is_ok_with_raw_stdout_as_the_result(self):
+        driver = PiDriver()
+
+        ok, text = driver.parse_result(0, "all good", timed_out=False, timeout=60)
+
+        self.assertTrue(ok)
+        self.assertEqual(text, "all good")
+
+    def test_nonzero_exit_is_an_error_with_raw_stdout_preserved(self):
+        driver = PiDriver()
+
+        ok, text = driver.parse_result(1, "oops, something broke", timed_out=False, timeout=60)
+
+        self.assertFalse(ok)
+        self.assertEqual(text, "oops, something broke")
+
+    def test_timed_out_returns_a_fallback_message_regardless_of_raw(self):
+        driver = PiDriver()
+
+        ok, text = driver.parse_result(0, "partial output", timed_out=True, timeout=42)
+
+        self.assertFalse(ok)
+        self.assertIn("42s", text)
 
 
 if __name__ == "__main__":

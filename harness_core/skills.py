@@ -2,10 +2,11 @@
 
 The coder/reviewer agents run headless with `cwd = project_dir`, and each
 driver only auto-discovers skills under its own skills directory (`.claude`
-for the claude driver -- see `harness_core.driver`). This module copies the
-skills bundled in `harness_core/agent_skills/` into that location so the
-spawned agents can load them on demand (progressive disclosure) instead of
-having every methodology re-serialized into each prompt.
+for the claude driver, `.pi` for the pi driver -- see `harness_core.driver`).
+This module copies the skills bundled in `harness_core/agent_skills/` into
+that location so the spawned agents can load them on demand (progressive
+disclosure) instead of having every methodology re-serialized into each
+prompt.
 
 Only the harness-owned skill directories are replaced; any other skills already
 present in the target project are left untouched.

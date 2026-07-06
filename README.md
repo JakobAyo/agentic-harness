@@ -1,17 +1,23 @@
 # Coding Harness
 
-> An idempotent, **agentic** coding harness that drives **Claude Code** in
-> headless mode through a list of specs — implement → verify → review →
-> commit, one spec at a time, in any language.
+> An idempotent, **agentic** coding harness that drives a headless coding
+> agent through a list of specs — implement → verify → review → commit, one
+> spec at a time, in any language.
 
 The harness reads a folder of Markdown specs and, for each one, asks a
-**coding agent (Sonnet 4.6)** to implement the change. It then runs your
-verification gates (lint → test → build) and has an **independent review agent
-(Opus 4.8)** confirm that *every* acceptance criterion is genuinely met. Any
+**coding agent** to implement the change. It then runs your verification gates
+(lint → test → build) and has an **independent review agent on a different
+model** confirm that *every* acceptance criterion is genuinely met. Any
 failure — a gate or the review — is fed back to the coder and retried. The work
 is committed only once both pass. It is **stack-agnostic**: the stack is
 auto-detected (or you name the gates yourself), so a Node, Python, Rust, Go,
 .NET, Java, or Make project all work with zero code changes.
+
+The agent CLI itself is pluggable via a **driver** (`HARNESS_DRIVER`): the
+default, `claude`, drives **Claude Code** (reviews with Opus 4.8, codes with
+Sonnet 4.6); `pi` drives the [pi](https://pi.dev) headless coding agent,
+defaulting to **DeepSeek** models. See [Choosing a
+driver](#choosing-a-driver).
 
 The harness is **stdlib-only** — no `pip install`. `harness.py` is a thin entry
 point; the implementation lives in the `harness_core/` package, one
@@ -35,6 +41,7 @@ responsibility per module.
 - [Feature branches](#feature-branches)
 - [Configuration](#configuration)
   - [`.env` and precedence](#env-and-precedence)
+  - [Choosing a driver](#choosing-a-driver)
   - [Environment variables](#environment-variables)
   - [Command-line flags](#command-line-flags)
 - [Verification gates](#verification-gates)
@@ -221,9 +228,14 @@ closes the run:
 ## Requirements
 
 - **Python 3.8+** (stdlib only — nothing to `pip install`).
-- **[Claude Code CLI](https://docs.claude.com/en/docs/claude-code)** installed
-  and authenticated — `claude --version` must work. The harness preflights this
-  and exits early if it can't run.
+- The active driver's CLI, installed and authenticated (the harness preflights
+  it with `--version` and exits early if it can't run):
+  - `claude` (default) — **[Claude Code
+    CLI](https://docs.claude.com/en/docs/claude-code)**; `claude --version`
+    must work.
+  - `pi` — `npm i -g @earendil-works/pi-coding-agent`, plus a `DEEPSEEK_API_KEY`
+    (or `pi /login`) to authenticate the default DeepSeek models; `pi --version`
+    must work.
 - A project in **any language** whose verification gates (lint / test / build,
   or whatever you configure) are runnable from its root.
 - **git** (optional but recommended) — when the project dir is a git repo, each
@@ -372,6 +384,30 @@ environment. Precedence, highest first:
 
 `.env` is gitignored; `.env.example` is committed.
 
+### Choosing a driver
+
+`HARNESS_DRIVER` (or `--driver`) selects the CLI that runs the coder and
+reviewer agents. Everything else — the feedback loop, gates, review, structure
+gate, commits — behaves identically regardless of driver.
+
+| Driver | Agent CLI | Review model default | Coding model default | Skills delivered under | "Read-only" is expressed as |
+|--------|-----------|----------------------|-----------------------|-------------------------|------------------------------|
+| `claude` (default) | [Claude Code](https://docs.claude.com/en/docs/claude-code) | `claude-opus-4-8` | `claude-sonnet-4-6` | `<project-dir>/.claude/skills` | `--permission-mode plan` |
+| `pi` | [pi](https://pi.dev) | `deepseek/deepseek-v4-pro` | `deepseek/deepseek-v4-flash` | `<project-dir>/.pi/skills` | `--tools` read-only allowlist |
+
+`HARNESS_MODEL` / `HARNESS_CODING_MODEL` override either driver's default
+models — leave them unset to get the active driver's own defaults (switching
+`HARNESS_DRIVER` without also pinning a model moves you to the new driver's
+defaults, not a stale Claude model). The `pi` driver has no interactive
+permission prompts — in print mode (`pi -p`) it runs its tools unattended — so
+where the `claude` driver expresses "who may edit" via
+`--permission-mode`/`--review-permission-mode`, `pi` uses a `--tools`
+allowlist via `HARNESS_CODER_TOOLS` (coder, empty = pi's built-in tools) and
+`HARNESS_REVIEW_TOOLS` (reviewer, default `read,grep,find,ls`, must stay
+read-only). Each driver's binary is independently configurable
+(`HARNESS_CLAUDE_BIN` / `HARNESS_PI_BIN`) so you can preconfigure both and
+switch drivers with just `HARNESS_DRIVER`.
+
 ### Environment variables
 
 Every value below is a *default* that a CLI flag can still override.
@@ -381,8 +417,9 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_SPECS` | `--specs` | (required) | Spec `.md` file or directory of them. |
 | `HARNESS_PROJECT_DIR` | `--project-dir` | `.` | Root of the project the agent edits (any stack). |
 | `HARNESS_STATE_DIR` | `--state-dir` | `<project-dir>/.harness` | Where `state.json` + logs are written. |
-| `HARNESS_MODEL` | `--model` | `claude-opus-4-8` | Model for the acceptance-criteria **review** agent. |
-| `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` | Model used for the **coding** itself. |
+| `HARNESS_DRIVER` | `--driver` | `claude` | Backend that invokes the coding agent: `claude` or `pi`. See [Choosing a driver](#choosing-a-driver). |
+| `HARNESS_MODEL` | `--model` | active driver's default | Model for the acceptance-criteria **review** agent. |
+| `HARNESS_CODING_MODEL` | `--coding-model` | active driver's default | Model used for the **coding** itself. |
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
 | `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. |
 | `HARNESS_STRUCTURE_GATE` | `--no-structure-gate` | `1` (on) | Enforce the spec's `## Files` plan after gates pass (diff + agent adjudication). Set `0` to skip. No-op for specs without a `## Files` section. |
@@ -390,9 +427,12 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |
 | `HARNESS_GATE_TIMEOUT` | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate; a hung gate is killed. |
-| `HARNESS_PERMISSION_MODE` | `--permission-mode` | `acceptEdits` | Passed to `claude --permission-mode` for the coder (auto-accepts file edits). |
-| `HARNESS_REVIEW_PERMISSION_MODE` | `--review-permission-mode` | `plan` | Passed to `claude --permission-mode` for the read-only acceptance reviewer; must not allow edits. |
+| `HARNESS_PERMISSION_MODE` | `--permission-mode` | `acceptEdits` | `claude` driver only: passed to `claude --permission-mode` for the coder (auto-accepts file edits). |
+| `HARNESS_REVIEW_PERMISSION_MODE` | `--review-permission-mode` | `plan` | `claude` driver only: passed to `claude --permission-mode` for the read-only acceptance reviewer; must not allow edits. |
 | `HARNESS_CLAUDE_BIN` | `--claude-bin` | `claude` | Path/name of the Claude Code binary. |
+| `HARNESS_CODER_TOOLS` | `--coder-tools` | (empty) | `pi` driver only: `pi --tools` allowlist for the coder. Empty keeps pi's built-in tools. |
+| `HARNESS_REVIEW_TOOLS` | `--review-tools` | `read,grep,find,ls` | `pi` driver only: `pi --tools` allowlist for the read-only acceptance reviewer; must not allow edits. |
+| `HARNESS_PI_BIN` | `--pi-bin` | `pi` | Path/name of the pi binary. |
 | `HARNESS_STACK` | `--stack` | `auto` | Force a stack profile, or auto-detect from marker files. |
 | `HARNESS_PACKAGE_MANAGER` | `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |
 | `HARNESS_MIN_COVERAGE` | `--min-coverage` | `0` | Minimum test-coverage %; a positive N adds a coverage-enforcing gate to the node/python profiles. `0` disables it. |
@@ -411,8 +451,9 @@ are flag-only (no env var).
 | `--specs` | (required) | Spec file or directory of spec files. |
 | `--project-dir` | `.` | Root of the project the agent edits (any stack). |
 | `--state-dir` | `<project-dir>/.harness` | Where state + logs are written. |
-| `--model` | `claude-opus-4-8` | Model for the acceptance-criteria review agent. |
-| `--coding-model` | `claude-sonnet-4-6` | Model used for the coding itself. |
+| `--driver` | `claude` | Backend that invokes the coding agent: `claude` or `pi`. |
+| `--model` | active driver's default | Model for the acceptance-criteria review agent. |
+| `--coding-model` | active driver's default | Model used for the coding itself. |
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
 | `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. |
 | `--no-structure-gate` | (gate on) | Disable the `## Files` structure gate. No-op for specs without a `## Files` section. |
@@ -421,9 +462,12 @@ are flag-only (no env var).
 | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call. |
 | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate. |
 | `--allow-dirty` | (off) | Run even if the project's git tree has uncommitted changes. |
-| `--permission-mode` | `acceptEdits` | Passed to `claude` for the coder (auto-accepts file edits). |
-| `--review-permission-mode` | `plan` | Passed to `claude` for the read-only reviewer; must not allow edits. |
+| `--permission-mode` | `acceptEdits` | `claude` driver only: passed to `claude` for the coder (auto-accepts file edits). |
+| `--review-permission-mode` | `plan` | `claude` driver only: passed to `claude` for the read-only reviewer; must not allow edits. |
 | `--claude-bin` | `claude` | Path/name of the Claude Code binary. |
+| `--coder-tools` | (empty) | `pi` driver only: `pi --tools` allowlist for the coder. Empty keeps pi's built-in tools. |
+| `--review-tools` | `read,grep,find,ls` | `pi` driver only: `pi --tools` allowlist for the read-only reviewer; must not allow edits. |
+| `--pi-bin` | `pi` | Path/name of the pi binary. |
 | `--stack` | `auto` | Force a stack profile (`node`/`python`/`rust`/`go`/…) or auto-detect. |
 | `--package-manager` | `auto` | `node` stack only: force `npm`/`pnpm`/`yarn`/`bun`. |
 | `--min-coverage` | `0` | Minimum test-coverage %; adds a coverage gate for node/python. `0` disables it. |
@@ -555,6 +599,8 @@ harness-engineering/
 │   ├── state.py                       #   resumable, idempotent run state
 │   ├── environment.py                 #   stack-profile detection + default gates
 │   ├── commands.py                    #   shell execution with logging
+│   ├── driver.py                      #   the driver seam: claude + pi backends
+│   ├── skills.py                      #   delivers bundled skills to the active driver's dir
 │   ├── claude.py                      #   prompt building + headless invocation (coder)
 │   ├── review.py                      #   acceptance-criteria review agent
 │   ├── git.py                         #   per-spec commits (git-committer agent)
@@ -562,11 +608,13 @@ harness-engineering/
 │   ├── runner.py                      #   the per-spec feedback loop
 │   ├── telegram.py                    #   optional Telegram mirror of run output
 │   └── _subprocess.py                 #   shared timeout-capped subprocess helper
-├── .claude/skills/                    # bundled skills (create-specs, release, ...)
+├── .claude/skills/                    # bundled skills (create-specs, release, ...) -- .pi/skills under the pi driver
 ├── specs/
 │   └── TEMPLATE.md                    # copy this to author new specs
 ├── tests/                            # stdlib unittest tests
 │   ├── test_claude.py                #   prompt building (conventions + attempt history)
+│   ├── test_config.py                #   env-var/driver default resolution
+│   ├── test_driver.py                #   claude + pi driver command building/parsing
 │   ├── test_environment.py           #   stack detection + gate resolution
 │   ├── test_feature_branch_workflow.py #   end-to-end: two-feature branch/docs/merge-back run
 │   ├── test_git.py                   #   commit message + Spec trailer
