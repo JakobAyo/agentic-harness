@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- S-002: Add a pi driver with DeepSeek defaults selectable via HARNESS_DRIVER
+
 ## [0.5.0] - 2026-07-06
 
 ### Added
