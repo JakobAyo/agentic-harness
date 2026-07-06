@@ -7,11 +7,11 @@ to stdout, oldest commit first:
     {
       "base": "<ref actually used>",
       "merge_base": "<sha>",
-      "commits": [{"sha": "<short sha>", "subject": "...", "spec": "T-001" | null}, ...]
+      "commits": [{"sha": "<short sha>", "subject": "...", "spec": "S-001" | null}, ...]
     }
 
 The `spec` field is pulled from a `Spec: <id>` trailer in the commit body
-(the convention harness_core/git.py uses when it commits a passed task).
+(the convention harness_core/git.py uses when it commits a passed spec).
 Commits without that trailer still appear, with spec set to null.
 """
 

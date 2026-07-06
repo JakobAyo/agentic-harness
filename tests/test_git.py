@@ -36,7 +36,7 @@ def _init_repo(project_dir: Path) -> str:
 
 
 class SpecTrailerTests(unittest.TestCase):
-    def test_prompt_includes_spec_trailer_for_task_id(self):
+    def test_prompt_includes_spec_trailer_for_spec_id(self):
         with tempfile.TemporaryDirectory() as tmp:
             captured = {}
 
@@ -45,10 +45,10 @@ class SpecTrailerTests(unittest.TestCase):
                 return 0, "committed", "", False
 
             with patch("harness_core.git.run_capped", side_effect=fake_run_capped):
-                git_commit(Path(tmp), "T-011 Record the driving spec id", "T-011")
+                git_commit(Path(tmp), "S-011 Record the driving spec id", "S-011")
 
             prompt = captured["cmd"][2]
-            self.assertIn("Spec: T-011", prompt)
+            self.assertIn("Spec: S-011", prompt)
 
     def test_trailer_reflects_the_given_spec_id_not_hardcoded(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -59,11 +59,11 @@ class SpecTrailerTests(unittest.TestCase):
                 return 0, "committed", "", False
 
             with patch("harness_core.git.run_capped", side_effect=fake_run_capped):
-                git_commit(Path(tmp), "some message", "T-042")
+                git_commit(Path(tmp), "some message", "S-042")
 
             prompt = captured["cmd"][2]
-            self.assertIn("Spec: T-042", prompt)
-            self.assertNotIn("Spec: T-011", prompt)
+            self.assertIn("Spec: S-042", prompt)
+            self.assertNotIn("Spec: S-011", prompt)
 
 
 class BranchHelperTests(unittest.TestCase):

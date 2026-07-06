@@ -32,7 +32,7 @@ def git_commit(project_dir: Path, message: str, spec_id: str,
 
     The agent's output is captured (not streamed) and, when ``log_path`` is
     given, written there -- mirroring ``invoke_claude`` so the Reporter stays
-    the only thing the terminal sees. ``spec_id`` is the driving task's id,
+    the only thing the terminal sees. ``spec_id`` is the driving spec's id,
     appended as a `Spec: <id>` trailer so the commit stays linked to its spec.
     """
     before = _head(project_dir)
@@ -56,7 +56,7 @@ def git_commit(project_dir: Path, message: str, spec_id: str,
         )
     # Only report a SHA if HEAD actually advanced: the agent may make no commit
     # (nothing staged, or it errored), and the unchanged HEAD must not be
-    # mistaken for this task's commit.
+    # mistaken for this spec's commit.
     after = _head(project_dir)
     return after if after and after != before else None
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ._subprocess import run_capped
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
-from .tasks import Task
+from .specs import Spec
 
 
 def _condense(text: str, limit: int) -> str:
@@ -68,26 +68,26 @@ def _compose_summary(prompt: str) -> str:
             f"failure-history≈{history_chars} chars")
 
 
-def build_prompt(task: Task, failure_history: list[dict] | None,
+def build_prompt(spec: Spec, failure_history: list[dict] | None,
                  max_failure_chars: int = MAX_FAILURE_CHARS,
                  stack: str | None = None) -> str:
     intro = ("You are an automated coding agent working inside an existing "
              "software project.")
     if stack and stack != "generic":
         intro += f" The project's detected stack is: {stack}."
-    intro += (" You are implementing EXACTLY ONE task. Do not work ahead on "
-              "other tasks.")
+    intro += (" You are implementing EXACTLY ONE spec. Do not work ahead on "
+              "other specs.")
 
     parts = [
         intro,
         "",
-        f"## Task: {task.id} — {task.title}",
+        f"## Spec: {spec.id} — {spec.title}",
         "",
-        task.body,
+        spec.body,
         "",
         "## Rules",
         "- Follow the existing code style, structure, and conventions of the project.",
-        "- Change only what is needed for THIS task; do not refactor unrelated code.",
+        "- Change only what is needed for THIS spec; do not refactor unrelated code.",
         "- Fix the real cause of failures; do not weaken tests, types, or lint configs to pass.",
         "- Do NOT run git commands; the harness handles commits.",
     ]

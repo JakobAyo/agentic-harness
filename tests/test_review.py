@@ -13,9 +13,9 @@ from unittest.mock import patch
 
 from harness_core.config import DEFAULT_PERMISSION_MODE, DEFAULT_REVIEW_PERMISSION_MODE
 from harness_core.review import build_review_prompt, review_acceptance
-from harness_core.tasks import Task
+from harness_core.specs import Spec
 
-_TASK = Task(id="T-000", title="dummy", verify=None, body="body",
+_SPEC = Spec(id="S-000", title="dummy", verify=None, body="body",
             path=Path("/tmp/dummy.md"), content_hash="deadbeef")
 
 
@@ -37,7 +37,7 @@ def _fake_run_capped_for(verdicts):
 
 class BuildReviewPromptTests(unittest.TestCase):
     def test_prompt_instructs_technical_notes_are_advisory_not_extra_requirements(self):
-        prompt = build_review_prompt(_TASK)
+        prompt = build_review_prompt(_SPEC)
 
         self.assertIn("functional sections", prompt)
         self.assertIn("advisory", prompt)
@@ -46,7 +46,7 @@ class BuildReviewPromptTests(unittest.TestCase):
 
 class ReviewPermissionModeTests(unittest.TestCase):
     def test_reviewer_command_uses_read_only_mode_not_accept_edits(self):
-        task = Task(id="T-000", title="dummy", verify=None, body="body",
+        spec = Spec(id="S-000", title="dummy", verify=None, body="body",
                     path=Path("/tmp/dummy.md"), content_hash="deadbeef")
         fake_response = json.dumps({"result": "looks good\nVERDICT: PASS"})
         recorded_cmds: list[list[str]] = []
@@ -57,7 +57,7 @@ class ReviewPermissionModeTests(unittest.TestCase):
 
         with patch("harness_core.claude.run_capped", side_effect=fake_run_capped):
             review_acceptance(
-                task, Path("/tmp/project"), "claude-opus-4-8",
+                spec, Path("/tmp/project"), "claude-opus-4-8",
                 DEFAULT_REVIEW_PERMISSION_MODE, "claude", Path("/tmp/log.txt"),
             )
 
@@ -79,7 +79,7 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         with patch("harness_core.claude.run_capped",
                    side_effect=_fake_run_capped_for(verdicts)):
             return review_acceptance(
-                _TASK, Path("/tmp/project"), "claude-opus-4-8",
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
                 DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
                 panel_size=panel_size,
             )

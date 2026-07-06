@@ -1,6 +1,6 @@
-"""Whole-pipeline end-to-end test for the feature-branch workflow (T-006).
+"""Whole-pipeline end-to-end test for the feature-branch workflow (S-006).
 
-Drives `runner.run_tasks` over a synthetic two-feature task batch against a
+Drives `runner.run_specs` over a synthetic two-feature spec batch against a
 real temporary git repo, mocking only the coding boundary (`invoke_claude`,
 `git_commit`'s effect, and the best-effort README agent) -- the same boundary
 `tests/test_git.py` and `tests/test_runner.py` mock at, rather than faking a
@@ -8,7 +8,7 @@ real temporary git repo, mocking only the coding boundary (`invoke_claude`,
 document, merge back into base -- holds together across more than one feature
 in a single run, and that features **stack** (each merges into base before the
 next forks from it), on top of the narrower unit tests in
-`tests/test_runner.py` (T-003/T-004/T-005).
+`tests/test_runner.py` (S-003/S-004/S-005).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from harness_core import runner
 from harness_core.config import Settings
 from harness_core.git import current_branch
 from harness_core.state import State
-from harness_core.tasks import Task
+from harness_core.specs import Spec
 
 
 def _run_git(project_dir: Path, *args: str) -> subprocess.CompletedProcess:
@@ -57,7 +57,7 @@ def _changelog_unreleased_section(project_dir: Path) -> str:
 
 
 class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
-    """See task T-006: prove the branch -> complete -> document -> merge-back
+    """See spec S-006: prove the branch -> complete -> document -> merge-back
     pipeline holds together across two features in one run, and that the
     second feature stacks on top of the first."""
 
@@ -86,10 +86,10 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
 
     def _fake_invoke_claude(self, prompt, project_dir, model, permission_mode,
                             claude_bin, log_path, timeout, log_composition=False):
-        # Only the coder prompt carries a "## Task: <id>" marker; the
+        # Only the coder prompt carries a "## Spec: <id>" marker; the
         # best-effort README prompt built by `docs.py` doesn't, so it's a
         # harmless no-op here -- this test only asserts on the CHANGELOG.
-        match = re.search(r"## Task: (\S+)", prompt)
+        match = re.search(r"## Spec: (\S+)", prompt)
         if match:
             (project_dir / f"{match.group(1)}.txt").write_text(
                 match.group(1), encoding="utf-8")
@@ -110,18 +110,18 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             state_dir = Path(tmp) / "state"
             base_branch = _init_repo(project_dir)
 
-            tasks = [
-                Task(id="T-1", title="Add search box", verify=None, body="",
-                     path=project_dir / "T-1.md", content_hash="h1",
+            specs = [
+                Spec(id="S-1", title="Add search box", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
                      branch="feature/a"),
-                Task(id="T-2", title="Wire up search results", verify=None,
-                     body="", path=project_dir / "T-2.md", content_hash="h2",
+                Spec(id="S-2", title="Wire up search results", verify=None,
+                     body="", path=project_dir / "S-2.md", content_hash="h2",
                      branch="feature/a"),
-                Task(id="T-3", title="Add dark mode toggle", verify=None,
-                     body="", path=project_dir / "T-3.md", content_hash="h3",
+                Spec(id="S-3", title="Add dark mode toggle", verify=None,
+                     body="", path=project_dir / "S-3.md", content_hash="h3",
                      branch="feature/b"),
-                Task(id="T-4", title="Persist dark mode preference",
-                     verify=None, body="", path=project_dir / "T-4.md",
+                Spec(id="S-4", title="Persist dark mode preference",
+                     verify=None, body="", path=project_dir / "S-4.md",
                      content_hash="h4", branch="feature/b"),
             ]
 
@@ -133,7 +133,7 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
                  patch.object(runner, "update_readme_best_effort"):
-                exit_code = runner.run_tasks(tasks, state, settings, reporter)
+                exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
 
@@ -146,9 +146,9 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
 
             # The base branch now carries both features' CHANGELOG entries...
             base_section = _changelog_unreleased_section(project_dir)
-            for entry in ("T-1: Add search box", "T-2: Wire up search results",
-                          "T-3: Add dark mode toggle",
-                          "T-4: Persist dark mode preference"):
+            for entry in ("S-1: Add search box", "S-2: Wire up search results",
+                          "S-3: Add dark mode toggle",
+                          "S-4: Persist dark mode preference"):
                 self.assertIn(entry, base_section)
             # ...via one --no-ff merge commit per feature.
             merges = _run_git(project_dir, "rev-list", "--merges", "--count", "HEAD")
@@ -157,21 +157,21 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             # feature/a, merged before feature/b existed, carries only group A.
             _run_git(project_dir, "checkout", "-q", "feature/a")
             section_a = _changelog_unreleased_section(project_dir)
-            self.assertIn("T-1: Add search box", section_a)
-            self.assertIn("T-2: Wire up search results", section_a)
-            self.assertNotIn("T-3", section_a)
-            self.assertNotIn("T-4", section_a)
+            self.assertIn("S-1: Add search box", section_a)
+            self.assertIn("S-2: Wire up search results", section_a)
+            self.assertNotIn("S-3", section_a)
+            self.assertNotIn("S-4", section_a)
 
             # feature/b was forked from base *after* feature/a landed, so it
             # stacks on top of it: it carries all four entries and all four
-            # task files, including feature/a's.
+            # spec files, including feature/a's.
             _run_git(project_dir, "checkout", "-q", "feature/b")
             section_b = _changelog_unreleased_section(project_dir)
-            for entry in ("T-1: Add search box", "T-2: Wire up search results",
-                          "T-3: Add dark mode toggle",
-                          "T-4: Persist dark mode preference"):
+            for entry in ("S-1: Add search box", "S-2: Wire up search results",
+                          "S-3: Add dark mode toggle",
+                          "S-4: Persist dark mode preference"):
                 self.assertIn(entry, section_b)
-            for name in ("T-1", "T-2", "T-3", "T-4"):
+            for name in ("S-1", "S-2", "S-3", "S-4"):
                 self.assertTrue((project_dir / f"{name}.txt").exists())
 
 

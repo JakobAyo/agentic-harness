@@ -1,7 +1,7 @@
 """The acceptance-criteria review agent.
 
-After a task's command gates (lint/test/build) pass, an independent agent --
-distinct from the coder, and on its own model -- reads the task's acceptance
+After a spec's command gates (lint/test/build) pass, an independent agent --
+distinct from the coder, and on its own model -- reads the spec's acceptance
 criteria and the coder's (still uncommitted) changes and decides whether EVERY
 criterion is genuinely met. A FAIL is fed back into the next coding attempt,
 exactly like a failing gate, so the two share one feedback loop.
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .claude import invoke_claude
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
-from .tasks import Task
+from .specs import Spec
 
 VERDICT_PREFIX = "VERDICT:"
 
@@ -36,31 +36,31 @@ LENSES = [
 ]
 
 
-def build_review_prompt(task: Task, lens: str | None = None) -> str:
+def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
     parts = [
         "You are an automated code REVIEWER. A separate coding agent has just "
-        "finished an attempt at the task below, and all automated verification "
+        "finished an attempt at the spec below, and all automated verification "
         "gates (lint/test/build) have already passed. Your job is to decide "
-        "whether EVERY acceptance criterion in the task is fully and correctly "
+        "whether EVERY acceptance criterion in the spec is fully and correctly "
         "satisfied by the current state of the code.",
         "",
         "Judge only the functional sections (Goal, Acceptance Criteria). Any "
         "technical or implementation-notes section is advisory context for the "
-        "coder, not an additional requirement -- do not fail a task for missing "
+        "coder, not an additional requirement -- do not fail a spec for missing "
         "something that appears only there.",
         "",
-        f"## Task: {task.id} — {task.title}",
+        f"## Spec: {spec.id} — {spec.title}",
         "",
-        task.body,
+        spec.body,
         "",
         "## How to review",
         "- Use the `acceptance-review` skill for the full methodology, including "
         "how to spot gamed tests and shortcuts that pass gates without solving "
-        "the task.",
+        "the spec.",
     ]
     if lens:
         parts.append(
-            f"- You are one of several independent reviewers on this task; your "
+            f"- You are one of several independent reviewers on this spec; your "
             f"assigned focus is: {lens} Still judge every acceptance criterion, "
             f"but weigh this lens most heavily."
         )
@@ -96,17 +96,17 @@ def parse_verdict(text: str) -> bool | None:
     return verdict
 
 
-def _run_single_reviewer(task: Task, project_dir: Path, model: str,
+def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
                          permission_mode: str, claude_bin: str, log_path: Path,
                          timeout: int, lens: str | None) -> tuple[bool, str | None]:
     """Run one reviewer. Returns (met, feedback), feedback untruncated.
 
     A reviewer that errors out or omits a clear verdict is treated as "not
-    met" -- the conservative choice keeps a task from passing on an
+    met" -- the conservative choice keeps a spec from passing on an
     ambiguous review.
     """
     ok, result_text = invoke_claude(
-        build_review_prompt(task, lens), project_dir, model, permission_mode,
+        build_review_prompt(spec, lens), project_dir, model, permission_mode,
         claude_bin, log_path, timeout,
     )
     verdict = parse_verdict(result_text)
@@ -116,10 +116,10 @@ def _run_single_reviewer(task: Task, project_dir: Path, model: str,
     feedback = (result_text or "").strip()
     if not ok:
         feedback = ("(the reviewer agent itself errored; see its log -- treating "
-                    "the task as not yet accepted)\n\n" + feedback)
+                    "the spec as not yet accepted)\n\n" + feedback)
     elif verdict is None:
         feedback = ("(the reviewer did not emit a clear VERDICT line; treating "
-                    "the task as not yet accepted)\n\n" + feedback)
+                    "the spec as not yet accepted)\n\n" + feedback)
     return False, feedback
 
 
@@ -127,7 +127,7 @@ def _panel_log_path(log_path: Path, index: int) -> Path:
     return log_path.with_name(f"{log_path.stem}.r{index + 1}{log_path.suffix}")
 
 
-def review_acceptance(task: Task, project_dir: Path, model: str,
+def review_acceptance(spec: Spec, project_dir: Path, model: str,
                       permission_mode: str, claude_bin: str, log_path: Path,
                       max_chars: int = MAX_FAILURE_CHARS,
                       timeout: int = DEFAULT_AGENT_TIMEOUT,
@@ -150,7 +150,7 @@ def review_acceptance(task: Task, project_dir: Path, model: str,
         lens = LENSES[i % len(LENSES)] if panel_size > 1 else None
         rlog = log_path if panel_size == 1 else _panel_log_path(log_path, i)
         results.append(_run_single_reviewer(
-            task, project_dir, model, permission_mode, claude_bin, rlog,
+            spec, project_dir, model, permission_mode, claude_bin, rlog,
             timeout, lens,
         ))
 

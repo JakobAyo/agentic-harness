@@ -1,10 +1,10 @@
 # Coding Harness
 
 > An idempotent, **agentic** coding harness that drives **Claude Code** in
-> headless mode through a list of task specs — implement → verify → review →
-> commit, one task at a time, in any language.
+> headless mode through a list of specs — implement → verify → review →
+> commit, one spec at a time, in any language.
 
-The harness reads a folder of Markdown task specs and, for each one, asks a
+The harness reads a folder of Markdown specs and, for each one, asks a
 **coding agent (Sonnet 4.6)** to implement the change. It then runs your
 verification gates (lint → test → build) and has an **independent review agent
 (Opus 4.8)** confirm that *every* acceptance criterion is genuinely met. Any
@@ -31,7 +31,7 @@ responsibility per module.
 - [Screenshots](#screenshots)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
-- [Writing tasks](#writing-tasks)
+- [Writing specs](#writing-specs)
 - [Feature branches](#feature-branches)
 - [Configuration](#configuration)
   - [`.env` and precedence](#env-and-precedence)
@@ -52,17 +52,17 @@ Letting an agent loose on a whole backlog tends to fail in two ways: it either
 declares victory without really finishing, or it quietly weakens a test to make
 the build go green. This harness closes both gaps.
 
-- **One task at a time.** Each spec is implemented and committed on its own, so
+- **One spec at a time.** Each spec is implemented and committed on its own, so
   history stays readable and a failure halts the run instead of snowballing.
-  Every commit carries a `Spec: <id>` trailer linking it back to its driving task.
+  Every commit carries a `Spec: <id>` trailer linking it back to its driving spec.
 - **Two independent agents.** The coder writes; a separate reviewer on a
   *different model* judges the result against the acceptance criteria and is
   explicitly told to reject tautological tests, deleted tests, and loosened
   configs. Gates prove the code runs; the reviewer proves it's *right*.
-- **Idempotent.** Re-running does no duplicate work — passed-and-unchanged tasks
-  are skipped, edited tasks re-run, and a halted run resumes where it stopped.
+- **Idempotent.** Re-running does no duplicate work — passed-and-unchanged specs
+  are skipped, edited specs re-run, and a halted run resumes where it stopped.
 - **Stack-agnostic & dependency-free.** Pure Python stdlib; the only
-  stack-specific thing is "what commands prove a task is done", which is just a
+  stack-specific thing is "what commands prove a spec is done", which is just a
   list of shell strings.
 
 ## How it works
@@ -72,7 +72,7 @@ the build go green. This harness closes both gaps.
 ```mermaid
 flowchart LR
     subgraph inputs[Inputs]
-        SPECS["tasks/*.md<br/>frontmatter + body"]
+        SPECS["specs/*.md<br/>frontmatter + body"]
         ENVF[".env / env vars<br/>+ CLI flags"]
         PROJ["target project<br/>any stack"]
     end
@@ -80,7 +80,7 @@ flowchart LR
     subgraph core["harness_core"]
         CLI["cli.py<br/>parse + wire"]
         CFG["config.py<br/>Settings"]
-        TASKS["tasks.py<br/>frontmatter.py"]
+        SPECMOD["specs.py<br/>frontmatter.py"]
         DETECT["environment.py<br/>stack to default gates"]
         RUNNER[["runner.py<br/>feedback loop"]]
         STATE[("state.py<br/>state.json")]
@@ -96,7 +96,7 @@ flowchart LR
     GATES{{"verification gates<br/>lint - test - build"}}
 
     ENVF --> CFG --> CLI
-    SPECS --> TASKS --> CLI
+    SPECS --> SPECMOD --> CLI
     PROJ --> DETECT --> RUNNER
     CLI --> RUNNER
     RUNNER --> CODER
@@ -111,23 +111,23 @@ flowchart LR
 ```
 
 Each module owns one job: `cli.py` parses flags and wires everything together,
-`config.py` resolves `Settings` from defaults / `.env` / flags, `tasks.py` +
+`config.py` resolves `Settings` from defaults / `.env` / flags, `specs.py` +
 `frontmatter.py` load the specs, `environment.py` detects the stack and its
-default gates, and `runner.py` drives the per-task loop — calling out to the
+default gates, and `runner.py` drives the per-spec loop — calling out to the
 coder (`claude.py`), the gates (`commands.py`), the reviewer (`review.py`), and
 the committer (`git.py`), while `state.py` persists progress and `reporter.py`
 renders everything you see in the terminal.
 
 ### The feedback loop
 
-For each task, up to `--max-attempts` (default **5**) times:
+For each spec, up to `--max-attempts` (default **5**) times:
 
 ```mermaid
 flowchart TD
-    START([next task]) --> SKIP{passed and<br/>spec unchanged?}
+    START([next spec]) --> SKIP{passed and<br/>spec unchanged?}
     SKIP -- yes --> SKIPPED[/skip/] --> NEXT([continue])
     SKIP -- no --> ATTEMPT["attempt n of max-attempts"]
-    ATTEMPT --> CODE["coder implements the task<br/>Sonnet 4.6"]
+    ATTEMPT --> CODE["coder implements the spec<br/>Sonnet 4.6"]
     CODE --> GATES["run all gates<br/>collect every failure"]
     GATES -->|any gate fails| FB["aggregate failure output"]
     GATES -->|all pass| REVIEW{review enabled?}
@@ -138,16 +138,16 @@ flowchart TD
     FB --> MORE{attempts left?}
     MORE -- yes --> ATTEMPT
     MORE -- no --> HALT([halt the run])
-    COMMIT --> PASSED[/task passed/] --> NEXT
+    COMMIT --> PASSED[/spec passed/] --> NEXT
 ```
 
 Feedback from *every* failed attempt is fed back into the next attempt's prompt
 (older attempts condensed, the most recent in full), so the coder fixes the
 *actual* problem without repeating a fix that already failed. If a
-task is still failing after the last attempt, the run **halts** so a human can
-look — later tasks do not run. The review agent is **read-only**: it inspects and
+spec is still failing after the last attempt, the run **halts** so a human can
+look — later specs do not run. The review agent is **read-only**: it inspects and
 judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
-fall back to gates-only passing, or skip it for a single task by marking that
+fall back to gates-only passing, or skip it for a single spec by marking that
 spec `type: chore`.
 
 ### One attempt, step by step
@@ -159,7 +159,7 @@ sequenceDiagram
     participant G as gates
     participant V as reviewer (Opus 4.8)
     participant Git as git-committer
-    R->>C: prompt = task + gates + any prior failure
+    R->>C: prompt = spec + gates + any prior failure
     C-->>R: edits files in the project
     R->>G: run lint / test / build
     alt any gate fails
@@ -181,7 +181,7 @@ sequenceDiagram
 
 ## Screenshots
 
-**`--list`** — every task and its current state (`pending` / `passed` /
+**`--list`** — every spec and its current state (`pending` / `passed` /
 `failed` / `changed`), no model calls:
 
 ![harness --list](docs/screenshots/01-list.png)
@@ -192,7 +192,7 @@ calls:
 
 ![harness --dry-run](docs/screenshots/02-dry-run.png)
 
-**A real run** — the per-task loop in action: the coder finishes, each gate is
+**A real run** — the per-spec loop in action: the coder finishes, each gate is
 checked, the acceptance review runs, the change is committed, and a summary table
 closes the run:
 
@@ -207,7 +207,7 @@ closes the run:
 - A project in **any language** whose verification gates (lint / test / build,
   or whatever you configure) are runnable from its root.
 - **git** (optional but recommended) — when the project dir is a git repo, each
-  passed task is committed; otherwise commits are skipped.
+  passed spec is committed; otherwise commits are skipped.
 
 ## Quick start
 
@@ -216,18 +216,18 @@ closes the run:
 git clone https://github.com/JakobAyo/agentic-harness.git
 cd agentic-harness
 
-# 1. List tasks and their current state (no model calls).
-python3 harness.py --specs ./tasks --project-dir /path/to/project --list
+# 1. List specs and their current state (no model calls).
+python3 harness.py --specs ./specs --project-dir /path/to/project --list
 
 # 2. Dry run: parse specs, show what would run and with which gates (no model calls).
-python3 harness.py --specs ./tasks --project-dir /path/to/project --dry-run
+python3 harness.py --specs ./specs --project-dir /path/to/project --dry-run
 
 # 3. Real run.
-python3 harness.py --specs ./tasks --project-dir /path/to/project
+python3 harness.py --specs ./specs --project-dir /path/to/project
 ```
 
-`--specs` accepts a **directory** of task files (run in sorted filename order —
-use numeric prefixes like `001-`, `002-`) or a **single** `.md` file (one task).
+`--specs` accepts a **directory** of spec files (run in sorted filename order —
+use numeric prefixes like `001-`, `002-`) or a **single** `.md` file (one spec).
 
 Set `HARNESS_SPECS` and `HARNESS_PROJECT_DIR` in a `.env` (see
 [Configuration](#configuration)) and a run is just:
@@ -237,17 +237,17 @@ python3 harness.py
 ```
 
 > **Clean tree required.** If the target project is a git repo with uncommitted
-> changes, the harness refuses to start (the first task's commit would sweep them
+> changes, the harness refuses to start (the first spec's commit would sweep them
 > up). Commit/stash them, or pass `--allow-dirty`.
 
-## Writing tasks
+## Writing specs
 
-Each task is one Markdown file with YAML frontmatter. Copy
-[`tasks/TEMPLATE.md`](tasks/TEMPLATE.md):
+Each spec is one Markdown file with YAML frontmatter. Copy
+[`specs/TEMPLATE.md`](specs/TEMPLATE.md):
 
 ```markdown
 ---
-id: T-001
+id: S-001
 title: Add a slugify() helper to texttools
 depends_on: []          # optional — documentation/ordering aid
 type: feat              # optional — feat|fix|chore|debug; only chore skips the reviewer
@@ -265,7 +265,7 @@ One or two sentences: what to build and why (the observable outcome).
 - [ ] A test covers the new behaviour
 
 ## Out of Scope
-Anything explicitly NOT part of this task. (Optional.)
+Anything explicitly NOT part of this spec. (Optional.)
 
 ## Implementation Notes (technical — advisory)
 Files/patterns the implementer should know about. (Optional.)
@@ -278,36 +278,36 @@ Files/patterns the implementer should know about. (Optional.)
   the acceptance reviewer (gates-only); every other value, an unrecognised one,
   or omitting the key runs it. `--no-review` / `HARNESS_REVIEW=0` still overrides
   this globally.
-- **`verify`** — per-task gate override. Omit it to use the harness defaults.
-  Every listed command must exit `0` for the task to pass.
+- **`verify`** — per-spec gate override. Omit it to use the harness defaults.
+  Every listed command must exit `0` for the spec to pass.
 - **`branch`** — optional feature-branch name (e.g. `feature/search-box`).
-  Give two or more *consecutive* tasks the same value to group them into one
+  Give two or more *consecutive* specs the same value to group them into one
   feature branch. See [Feature branches](#feature-branches) for what that
   triggers.
 - The Markdown body (Goal / Acceptance Criteria / Out of Scope / Implementation
-  Notes) is sent to the model verbatim as the task description. The reviewer
+  Notes) is sent to the model verbatim as the spec description. The reviewer
   judges **only** the functional sections (Goal / Acceptance Criteria);
   Implementation Notes is advisory context, not an extra requirement.
 
 Files named `TEMPLATE.md` and any starting with `_` or `.` are ignored. Duplicate
-task `id`s are an error.
+spec `id`s are an error.
 
 ## Feature branches
 
-`branch` is an opt-in, per-task field for grouping related tasks into one
+`branch` is an opt-in, per-spec field for grouping related specs into one
 feature instead of committing each of them straight onto whatever branch the
-run started on. Give two or more **consecutive** tasks in the run the same
+run started on. Give two or more **consecutive** specs in the run the same
 `branch:` value (e.g. `feature/search-box`) and the harness treats them as one
 feature group:
 
-- Before the group's first task runs, the harness checks out `branch`,
-  branching it from the run's **starting** (base) branch. A task with no
+- Before the group's first spec runs, the harness checks out `branch`,
+  branching it from the run's **starting** (base) branch. A spec with no
   `branch` never triggers a checkout, so a run with no `branch` fields behaves
   exactly as before.
-- Each task in the group still goes through the normal implement → verify →
-  review → commit loop, on that branch, one task at a time.
-- Once every task in the group has passed, the harness automatically:
-  1. Appends a bullet per task to CHANGELOG.md's `## [Unreleased]` /
+- Each spec in the group still goes through the normal implement → verify →
+  review → commit loop, on that branch, one spec at a time.
+- Once every spec in the group has passed, the harness automatically:
+  1. Appends a bullet per spec to CHANGELOG.md's `## [Unreleased]` /
      `### Added` section (deterministic templating, not an agent call, so
      this step never gets skipped).
   2. Makes **one best-effort agent attempt** to bring README.md up to date,
@@ -319,7 +319,7 @@ feature group:
 
 Merging back into base is what lets features **stack**: because each feature
 is forked from the base branch, landing one there means the next feature
-builds on top of it — exactly what you want when task N+1 depends on task N's
+builds on top of it — exactly what you want when spec N+1 depends on spec N's
 code. The `--no-ff` always records a merge commit (even when a fast-forward
 was possible), so each feature stays visible as its own branch in the history
 graph. Feature branching requires the project directory to be a git repo with
@@ -329,8 +329,8 @@ failed merge (e.g. a conflict) **halts the run**: since every later feature
 forks from base, continuing on an unmerged base would silently drop this
 feature's work from the whole downstream stack.
 
-This only kicks in for tasks that opt in with `branch:` — omit it (as most
-tasks do) and a passed task is committed straight onto the run's starting
+This only kicks in for specs that opt in with `branch:` — omit it (as most
+specs do) and a passed spec is committed straight onto the run's starting
 branch, same as before this feature existed.
 
 ## Configuration
@@ -358,14 +358,14 @@ Every value below is a *default* that a CLI flag can still override.
 
 | Variable | CLI flag | Default | Purpose |
 |----------|----------|---------|---------|
-| `HARNESS_SPECS` | `--specs` | (required) | Task `.md` file or directory of them. |
+| `HARNESS_SPECS` | `--specs` | (required) | Spec `.md` file or directory of them. |
 | `HARNESS_PROJECT_DIR` | `--project-dir` | `.` | Root of the project the agent edits (any stack). |
 | `HARNESS_STATE_DIR` | `--state-dir` | `<project-dir>/.harness` | Where `state.json` + logs are written. |
 | `HARNESS_MODEL` | `--model` | `claude-opus-4-8` | Model for the acceptance-criteria **review** agent. |
-| `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` | Model used for the **coding** task. |
+| `HARNESS_CODING_MODEL` | `--coding-model` | `claude-sonnet-4-6` | Model used for the **coding** itself. |
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
 | `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. |
-| `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per task before the run halts. |
+| `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per spec before the run halts. |
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |
 | `HARNESS_GATE_TIMEOUT` | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate; a hung gate is killed. |
@@ -387,14 +387,14 @@ are flag-only (no env var).
 
 | Flag | Default | Purpose |
 |------|---------|---------|
-| `--specs` | (required) | Task file or directory of task files. |
+| `--specs` | (required) | Spec file or directory of spec files. |
 | `--project-dir` | `.` | Root of the project the agent edits (any stack). |
 | `--state-dir` | `<project-dir>/.harness` | Where state + logs are written. |
 | `--model` | `claude-opus-4-8` | Model for the acceptance-criteria review agent. |
-| `--coding-model` | `claude-sonnet-4-6` | Model used for the coding task. |
+| `--coding-model` | `claude-sonnet-4-6` | Model used for the coding itself. |
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
 | `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. |
-| `--max-attempts` | `5` | Retries per task before halting. |
+| `--max-attempts` | `5` | Retries per spec before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call. |
 | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate. |
@@ -409,15 +409,15 @@ are flag-only (no env var).
 | `--telegram` / `--no-telegram` | (on when creds set) | Enable/disable mirroring run output to a Telegram chat. |
 | `--telegram-token` | (none) | Telegram bot token (`HARNESS_TELEGRAM_TOKEN`). |
 | `--telegram-chat-id` | (none) | Telegram chat id (`HARNESS_TELEGRAM_CHAT_ID`). |
-| `--list` | — | List tasks + state and exit. |
+| `--list` | — | List specs + state and exit. |
 | `--dry-run` | — | Show what would run (no model calls) and exit. |
 
 ## Verification gates
 
-Gates are the commands that prove a task is done — every one must exit `0`. They
+Gates are the commands that prove a spec is done — every one must exit `0`. They
 are resolved with this precedence (highest first):
 
-1. **Per-task `verify:`** in a task's frontmatter.
+1. **Per-spec `verify:`** in a spec's frontmatter.
 2. **Global override** — `--verify` (repeatable) or `HARNESS_VERIFY`
    (`;;`-separated). Use this for any stack you want to set explicitly.
 3. **Auto-detected stack profile** — picked from marker files in `--project-dir`:
@@ -443,10 +443,10 @@ are resolved with this precedence (highest first):
    coverage gate when `--min-coverage` > 0. Absent that config they are skipped,
    so the defaults above are unchanged.
 4. **Generic fallback** — no markers matched. The harness runs **no** gates and
-   warns you to set `HARNESS_VERIFY` or per-task `verify:`.
+   warns you to set `HARNESS_VERIFY` or per-spec `verify:`.
 
 To support a stack not listed above you don't touch any code — just set
-`HARNESS_VERIFY` once in `.env` (or `verify:` per task).
+`HARNESS_VERIFY` once in `.env` (or `verify:` per spec).
 
 > **Tests must exit, not watch.** The harness sets `CI=1` for gate commands,
 > which makes JS test runners (Vitest / Jest / CRA) run once and exit. If your
@@ -458,12 +458,12 @@ To support a stack not listed above you don't touch any code — just set
 A run is driven entirely by the specs — re-running with the same specs does no
 duplicate work:
 
-- State lives in `<project-dir>/.harness/state.json`, keyed by task `id`.
-- A task is **skipped** if it already `passed` **and** its file content hash is
+- State lives in `<project-dir>/.harness/state.json`, keyed by spec `id`.
+- A spec is **skipped** if it already `passed` **and** its file content hash is
   unchanged.
-- **Edit a task file** and only that task re-runs (its hash changed); unchanged,
-  already-passed tasks stay skipped.
-- A halted/failed task is **not** marked passed, so a later run resumes by
+- **Edit a spec file** and only that spec re-runs (its hash changed); unchanged,
+  already-passed specs stay skipped.
+- A halted/failed spec is **not** marked passed, so a later run resumes by
   retrying it (with a fresh set of attempts).
 
 To force a full redo, delete `.harness/state.json` (or the whole `.harness/`
@@ -472,20 +472,20 @@ directory).
 ## Logs and state
 
 Everything a human needs to review a run is under
-`.harness/logs/<task-id>/<run>/`:
+`.harness/logs/<spec-id>/<run>/`:
 
 - `attempt-N.claude.log` — the prompt sent to the coder and its raw output.
 - `attempt-N.verify-M.log` — each gate command's full output and exit code.
 - `attempt-N.review.log` — the review agent's prompt, findings, and verdict.
 - `attempt-N.commit.log` — the git-committer agent's output (on a passing attempt).
 
-A per-task `attempts_log` summary is also kept in `state.json`.
+A per-spec `attempts_log` summary is also kept in `state.json`.
 
 ## Telegram mirror
 
 For long, unattended runs you can mirror the harness's terminal output to a
 Telegram chat and watch progress from your phone. Everything the reporter prints
-— the run header, per-task attempts, gate and review results, commits, and the
+— the run header, per-spec attempts, gate and review results, commits, and the
 final summary — is teed to the chat (ANSI color stripped) and batched into
 `<pre>` messages, flushed when the buffer fills, the output goes idle for a few
 seconds, or the run ends.
@@ -529,28 +529,28 @@ harness-engineering/
 │   ├── cli.py                         #   argument parsing + wiring
 │   ├── config.py                      #   defaults, .env loading, Settings
 │   ├── frontmatter.py                 #   YAML-frontmatter parser
-│   ├── tasks.py                       #   Task model + spec loading
+│   ├── specs.py                       #   Spec model + spec loading
 │   ├── state.py                       #   resumable, idempotent run state
 │   ├── environment.py                 #   stack-profile detection + default gates
 │   ├── commands.py                    #   shell execution with logging
 │   ├── claude.py                      #   prompt building + headless invocation (coder)
 │   ├── review.py                      #   acceptance-criteria review agent
-│   ├── git.py                         #   per-task commits (git-committer agent)
+│   ├── git.py                         #   per-spec commits (git-committer agent)
 │   ├── reporter.py                    #   color-aware wrapper for run output
-│   ├── runner.py                      #   the per-task feedback loop
+│   ├── runner.py                      #   the per-spec feedback loop
 │   ├── telegram.py                    #   optional Telegram mirror of run output
 │   └── _subprocess.py                 #   shared timeout-capped subprocess helper
-├── .claude/skills/                    # bundled skills (create-tasks, release, ...)
-├── tasks/
-│   └── TEMPLATE.md                    # copy this to author new tasks
+├── .claude/skills/                    # bundled skills (create-specs, release, ...)
+├── specs/
+│   └── TEMPLATE.md                    # copy this to author new specs
 ├── tests/                            # stdlib unittest tests
 │   ├── test_claude.py                #   prompt building (conventions + attempt history)
 │   ├── test_environment.py           #   stack detection + gate resolution
 │   ├── test_feature_branch_workflow.py #   end-to-end: two-feature branch/docs/merge-back run
 │   ├── test_git.py                   #   commit message + Spec trailer
 │   ├── test_review.py                #   acceptance reviewer + panel verdict
-│   ├── test_runner.py                #   the per-task feedback loop
-│   ├── test_tasks.py                 #   spec loading + type/review mapping
+│   ├── test_runner.py                #   the per-spec feedback loop
+│   ├── test_specs.py                 #   spec loading + type/review mapping
 │   └── test_telegram.py              #   Telegram mirror
 ├── docs/screenshots/                  # images used in this README
 ├── .env.example                       # copy to .env to set defaults

@@ -1,5 +1,5 @@
 """Feature-completion docs: append a CHANGELOG entry and make one best-effort
-attempt to bring README.md up to date once every task in a feature group has
+attempt to bring README.md up to date once every spec in a feature group has
 passed."""
 
 from __future__ import annotations
@@ -9,14 +9,14 @@ from pathlib import Path
 
 from .claude import invoke_claude
 from .config import DEFAULT_AGENT_TIMEOUT
-from .tasks import Task
+from .specs import Spec
 
 _UNRELEASED_HEADING = "## [Unreleased]"
 _VERSION_HEADING_RE = re.compile(r"^## \[\d", re.MULTILINE)
 
 
-def update_changelog(project_dir: Path, tasks: list[Task]) -> None:
-    """Append a bullet per task to an `## [Unreleased]` `### Added` section,
+def update_changelog(project_dir: Path, specs: list[Spec]) -> None:
+    """Append a bullet per spec to an `## [Unreleased]` `### Added` section,
     creating that section above the most recent dated version if needed.
 
     Deterministic Python templating (no agent call) so this step is always
@@ -26,7 +26,7 @@ def update_changelog(project_dir: Path, tasks: list[Task]) -> None:
     if not path.exists():
         return
     text = path.read_text(encoding="utf-8")
-    bullets = "\n".join(f"- {t.id}: {t.title}" for t in tasks)
+    bullets = "\n".join(f"- {t.id}: {t.title}" for t in specs)
 
     if _UNRELEASED_HEADING in text:
         start = text.index(_UNRELEASED_HEADING) + len(_UNRELEASED_HEADING)
@@ -49,7 +49,7 @@ def update_changelog(project_dir: Path, tasks: list[Task]) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def update_readme_best_effort(project_dir: Path, tasks: list[Task],
+def update_readme_best_effort(project_dir: Path, specs: list[Spec],
                               coding_model: str, permission_mode: str,
                               claude_bin: str, log_path: Path,
                               timeout: int = DEFAULT_AGENT_TIMEOUT) -> None:
@@ -60,12 +60,12 @@ def update_readme_best_effort(project_dir: Path, tasks: list[Task],
     decisions) rather than done with Python string surgery. A no-op (nothing
     README-relevant changed) is a normal outcome, not a failure.
     """
-    task_list = "\n".join(f"- {t.id}: {t.title}" for t in tasks)
+    spec_list = "\n".join(f"- {t.id}: {t.title}" for t in specs)
     prompt = (
         "You are an automated coding agent working inside an existing "
         "software project. A feature made up of the following completed "
-        "tasks was just finished on its feature branch:\n\n"
-        f"{task_list}\n\n"
+        "specs was just finished on its feature branch:\n\n"
+        f"{spec_list}\n\n"
         "Make a best-effort update to README.md ONLY if this feature added "
         "something documentation-relevant (e.g. a new flag, module, command, "
         "or user-visible behavior worth documenting). If nothing "

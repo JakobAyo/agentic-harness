@@ -1,6 +1,6 @@
 ---
 name: pr-description
-description: Draft the pull request title and body for a feature branch, following this repo's fixed template, once a harness.py run (or a batch of task work) is finished. Reads git history only -- it does NOT push, create, or edit any pull request itself. Use when asked to "write the PR description", "draft the PR message", "generate the pull request text for this branch", or when the harness has finished a run and needs PR copy for the commits it made.
+description: Draft the pull request title and body for a feature branch, following this repo's fixed template, once a harness.py run (or a batch of spec work) is finished. Reads git history only -- it does NOT push, create, or edit any pull request itself. Use when asked to "write the PR description", "draft the PR message", "generate the pull request text for this branch", or when the harness has finished a run and needs PR copy for the commits it made.
 metadata:
   author: Jakob
   version: 1.0.0
@@ -17,7 +17,7 @@ any file in the target repo.
 
 ## When to invoke
 
-- A harness.py run just finished (all tasks in the batch passed and were
+- A harness.py run just finished (all specs in the batch passed and were
   committed) and something needs PR copy for the resulting branch.
 - Anyone asks to "draft the PR description", "write the PR message", or
   "generate the pull request text" for the current branch.
@@ -42,7 +42,7 @@ caller is responsible for `git push` / `gh pr create` using that text.
    This prints JSON: the resolved base, the merge-base sha, and every commit
    since it (oldest first), each with its short sha, subject line, and a
    `spec` field pulled from a `Spec: <id>` trailer if present (the trailer
-   `harness_core/git.py` adds when it commits a passed task). Commits without
+   `harness_core/git.py` adds when it commits a passed spec). Commits without
    that trailer still appear, with `spec: null`.
 
    If the script errors (e.g. no base branch found), report the error and
@@ -52,17 +52,17 @@ caller is responsible for `git push` / `gh pr create` using that text.
    section structure below every time:
 
    - **Title** (line 1): a concise, imperative summary of the whole batch of
-     work -- not a single task's title. Synthesize it from the commit
+     work -- not a single spec's title. Synthesize it from the commit
      subjects/specs, the same way you'd write a squash-merge summary. No
      trailing period, no conventional-commit prefix required.
    - **Summary**: 2-4 sentences of prose covering what changed and why,
      synthesized from the commits -- not a mechanical restatement of the
      table below it.
-   - **Tasks Completed**: one row per commit collected in step 1, in the
+   - **Specs Completed**: one row per commit collected in step 1, in the
      order returned (oldest first). Use `spec` for the Spec column (`--` if
      null). For the Title column, strip a leading `<spec> ` prefix from the
      subject if the subject starts with that exact spec id (harness commits
-     are `"<task.id> <task.title>"`); otherwise use the subject as-is.
+     are `"<spec.id> <spec.title>"`); otherwise use the subject as-is.
 
 3. **Output.** Your final message must be *only* the PR text below --
    title, blank line, then body -- with no preamble, no code fence, and no
@@ -80,7 +80,7 @@ Every PR description this skill produces has exactly this shape:
 
 <2-4 sentences of prose>
 
-## Tasks Completed
+## Specs Completed
 
 | Spec | Title | Commit |
 |------|-------|--------|
@@ -96,8 +96,8 @@ Given the script output:
   "base": "main",
   "merge_base": "8acd8e9",
   "commits": [
-    {"sha": "f2c60c5", "subject": "T-001 Add OAuth2 login flow", "spec": "T-001"},
-    {"sha": "3feea32", "subject": "T-002 Add refresh token rotation", "spec": "T-002"}
+    {"sha": "f2c60c5", "subject": "S-001 Add OAuth2 login flow", "spec": "S-001"},
+    {"sha": "3feea32", "subject": "S-002 Add refresh token rotation", "spec": "S-002"}
   ]
 }
 ```
@@ -112,14 +112,14 @@ Add OAuth2 login with refresh token rotation
 Introduces OAuth2 as a login option and adds automatic refresh token
 rotation so sessions stay valid without re-prompting users. Both pieces
 land together since the rotation logic depends on the OAuth2 token
-exchange added in the first task.
+exchange added in the first spec.
 
-## Tasks Completed
+## Specs Completed
 
 | Spec | Title | Commit |
 |------|-------|--------|
-| T-001 | Add OAuth2 login flow | f2c60c5 |
-| T-002 | Add refresh token rotation | 3feea32 |
+| S-001 | Add OAuth2 login flow | f2c60c5 |
+| S-002 | Add refresh token rotation | 3feea32 |
 ```
 
 ## Important

@@ -42,7 +42,7 @@ def sync_agent_skills(project_dir: Path) -> list[str]:
 
 
 def _exclude_from_git(project_dir: Path, names: list[str]) -> None:
-    """Locally ignore the delivered skills so a task commit never sweeps them
+    """Locally ignore the delivered skills so a spec commit never sweeps them
     in. Uses `.git/info/exclude` (not `.gitignore`) so the guard itself is not
     committed to the target repo. No-op outside a git work tree.
     """

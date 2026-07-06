@@ -1,21 +1,21 @@
 ---
 # Stable identifier used for state tracking and `depends_on`. Keep it unique.
-id: T-000
+id: S-000
 # Short imperative title (used in the commit message).
-title: Short imperative title for the task
-# IDs of tasks that must pass before this one (documentation/ordering aid).
+title: Short imperative title for the spec
+# IDs of specs that must pass before this one (documentation/ordering aid).
 depends_on: []
 # OPTIONAL: feat | fix | chore | debug. Only `chore` skips the acceptance
 # reviewer (gates only); every other value, or omitting this key, runs it.
 type: feat
-# OPTIONAL: the feature branch this task's work belongs on, e.g.
-# feature/search-box. Give two or more *consecutive* tasks the same value to
+# OPTIONAL: the feature branch this spec's work belongs on, e.g.
+# feature/search-box. Give two or more *consecutive* specs the same value to
 # group them into one feature the harness branches out, completes, and merges
-# back as a unit. Omit this key for a task that doesn't need branch grouping.
+# back as a unit. Omit this key for a spec that doesn't need branch grouping.
 branch: feature/search-box
-# OPTIONAL: override the harness's default gates for this task.
+# OPTIONAL: override the harness's default gates for this spec.
 # Omit this key entirely to use the auto-detected stack's defaults.
-# Every command listed here must exit 0 for the task to be marked passed.
+# Every command listed here must exit 0 for the spec to be marked passed.
 # Use whatever commands fit the project's stack, e.g.:
 verify:
   - <lint command>
@@ -31,8 +31,8 @@ outcome, not the implementation.
 ## Acceptance Criteria (functional)
 
 Make these observable and verifiable. The harness runs the `verify` gates itself
-(a task only passes once they exit 0), and a separate review agent checks every
-criterion below is met — so describe the task's behaviour here, not the gates.
+(a spec only passes once they exit 0), and a separate review agent checks every
+criterion below is met — so describe the spec's behaviour here, not the gates.
 
 - [ ] Observable behaviour 1
 - [ ] Observable behaviour 2
@@ -40,12 +40,12 @@ criterion below is met — so describe the task's behaviour here, not the gates.
 
 ## Out of Scope
 
-Anything explicitly NOT part of this task — keeps the agent from wandering.
+Anything explicitly NOT part of this spec — keeps the agent from wandering.
 (Optional — delete if not needed.)
 
 ## Files (technical — advisory)
 
-A partial project tree of the files this task is expected to touch, so the coder
+A partial project tree of the files this spec is expected to touch, so the coder
 edits the right existing file in place instead of creating a duplicate. Show
 enough of the tree to place each file in context — surrounding (untagged)
 entries are just there to show where things live; you do not need the whole
@@ -73,7 +73,7 @@ src/
 ```
 
 If a clean implementation needs a file not shown here, treat that as a signal
-the task may be mis-scoped: make the minimal necessary change and note it rather
+the spec may be mis-scoped: make the minimal necessary change and note it rather
 than silently restructuring.
 (Optional — delete if not needed.)
 
