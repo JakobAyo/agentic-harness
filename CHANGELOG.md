@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- S-004: Honor a per-spec review_panel override from spec frontmatter
+- S-005: Document the review_panel frontmatter key and size it by complexity in create-specs
 - S-003: Run the acceptance review panel concurrently instead of sequentially
 - A `-- READ` tag for `## Files` trees: an explicit marker for a file the spec
   reads or imports but does not change (produced by an earlier spec, or already
