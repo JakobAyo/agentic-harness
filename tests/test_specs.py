@@ -19,12 +19,15 @@ def _write_spec(
     type_line: str | None,
     branch_line: str | None = None,
     spec_id: str = "S-000",
+    review_panel_line: str | None = None,
 ) -> None:
     fm = ["---", f"id: {spec_id}", "title: A spec"]
     if type_line is not None:
         fm.append(f"type: {type_line}")
     if branch_line is not None:
         fm.append(f"branch: {branch_line}")
+    if review_panel_line is not None:
+        fm.append(f"review_panel: {review_panel_line}")
     fm.append("---")
     (dir_path / name).write_text("\n".join(fm) + "\n\nBody.\n", encoding="utf-8")
 
@@ -96,6 +99,48 @@ class LoadSpecsBranchTests(unittest.TestCase):
             specs = load_specs(dir_path)
             self.assertEqual(specs[0].branch, "feature/search-box")
             self.assertEqual(specs[1].branch, "feature/search-box")
+
+
+class LoadSpecsReviewPanelTests(unittest.TestCase):
+    def test_review_panel_set(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-spec.md", "feat", review_panel_line="3")
+            spec = load_specs(dir_path)[0]
+            self.assertEqual(spec.review_panel, 3)
+
+    def test_absent_review_panel_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-spec.md", "feat")
+            spec = load_specs(dir_path)[0]
+            self.assertIsNone(spec.review_panel)
+
+    def test_non_integer_review_panel_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-spec.md", "feat", review_panel_line="lots")
+            spec = load_specs(dir_path)[0]
+            self.assertIsNone(spec.review_panel)
+
+    def test_empty_review_panel_is_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-spec.md", "feat", review_panel_line='""')
+            spec = load_specs(dir_path)[0]
+            self.assertIsNone(spec.review_panel)
+
+    def test_below_one_review_panel_clamps_to_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            _write_spec(dir_path, "001-spec.md", "feat", review_panel_line="0")
+            spec = load_specs(dir_path)[0]
+            self.assertEqual(spec.review_panel, 1)
+
+            _write_spec(dir_path, "002-spec.md", "feat", review_panel_line="-5",
+                       spec_id="S-002")
+            spec2 = load_specs(dir_path)[1]
+            self.assertEqual(spec2.review_panel, 1)
 
 
 class ReviewRequiredTests(unittest.TestCase):

@@ -142,6 +142,68 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             review_mock.assert_not_called()
 
 
+class ReviewPanelOverrideTests(unittest.TestCase):
+    """A spec's `review_panel` frontmatter value overrides the global
+    `settings.review_panel` for that spec's acceptance review only (see
+    spec S-004).
+    """
+
+    def _make_settings(self, state_dir: Path, review_panel: int) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=Path("/tmp/project"),
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=True,
+            review_panel=review_panel,
+            structure_gate_enabled=False,
+            max_attempts=1,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+        )
+
+    def _run_process_spec(self, review_panel_override: int | None, global_panel: int):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "S-1.md", content_hash="hash",
+                review_panel=review_panel_override,
+            )
+            settings = self._make_settings(state_dir, global_panel)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False), \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, "", [])) as review_mock:
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            return review_mock
+
+    def test_spec_override_wins_over_global_panel(self):
+        review_mock = self._run_process_spec(review_panel_override=3, global_panel=1)
+        panel_arg = review_mock.call_args[0][-1]
+        self.assertEqual(panel_arg, 3)
+
+    def test_spec_without_override_falls_back_to_global_panel(self):
+        review_mock = self._run_process_spec(review_panel_override=None, global_panel=1)
+        panel_arg = review_mock.call_args[0][-1]
+        self.assertEqual(panel_arg, 1)
+
+
 class StructureGateTests(unittest.TestCase):
     """The structure gate sits between the command gates and the acceptance
     review: it runs only when enabled + a git repo + the spec declares an
