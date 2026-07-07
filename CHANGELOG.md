@@ -6,10 +6,38 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-07-07
+
 ### Added
-- S-004: Honor a per-spec review_panel override from spec frontmatter
-- S-005: Document the review_panel frontmatter key and size it by complexity in create-specs
-- S-003: Run the acceptance review panel concurrently instead of sequentially
+- A **driver abstraction**: all agent-CLI-specific behaviour (executable,
+  skills directory, default models, invocation command, result parsing) now
+  sits behind a `Driver` interface in `harness_core/driver.py`, and every call
+  site (runner, review, structure, docs, git) goes through `agent.invoke_agent`
+  instead of building CLI commands or parsing their output directly.
+  `harness_core/claude.py` was renamed to `agent.py` to reflect that it is now
+  driver-agnostic. Claude Code (`claude`) remains the default
+  (`HARNESS_DRIVER=claude`), so this is a non-breaking refactor that opens the
+  seam for other backends.
+- A **`pi` driver** with DeepSeek defaults, selectable via `HARNESS_DRIVER=pi`
+  (or `--driver pi`), defaulting to `deepseek-v4-pro` (review) and
+  `deepseek-v4-flash` (coding). pi has no interactive permission prompts — in
+  print mode it runs its tools unattended — so "who may edit" is expressed as a
+  `--tools` allowlist (`HARNESS_CODER_TOOLS` / `HARNESS_REVIEW_TOOLS`) rather
+  than a permission mode. Skills are delivered to `.pi/skills`, mirroring the
+  `.claude/skills` delivery for Claude Code.
+- **Reviewer section scoping**: the acceptance and structure reviewers now each
+  see only the spec `##` sections they actually judge (Goal / Acceptance
+  Criteria / Out of Scope, and Goal / Files respectively) instead of the full
+  spec body plus a caveat telling them to ignore the rest. It falls back to the
+  full body when a required section heading isn't found, so a spec with
+  unrecognised headings never silently loses a criterion.
+- A **concurrent acceptance review panel**: when the acceptance review runs as
+  a panel, its reviewers now run concurrently instead of one after another.
+- A **per-spec `review_panel` override**: a spec's frontmatter can set
+  `review_panel` to size its own acceptance panel, overriding the run-wide
+  default.
+- Documentation of the `review_panel` frontmatter key in the create-specs
+  skill, with guidance on sizing the panel by spec complexity.
 - A `-- READ` tag for `## Files` trees: an explicit marker for a file the spec
   reads or imports but does not change (produced by an earlier spec, or already
   in the repo). It replaces describing a context/reference file with a bare `#`
@@ -35,6 +63,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an undeclared surprise and the reviewer saw garbage paths. The path is now
   taken as the text before the first annotation, and full-line comments inside
   the tree fence are skipped, matching the create-specs linter.
+- The commit step no longer delegates to a separate `@git-committer` agent; the
+  active driver writes the commit directly (still appending the `Spec:` trailer),
+  which keeps committing consistent across drivers.
 
 ## [0.5.0] - 2026-07-06
 
@@ -198,6 +229,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.6.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.5.0
 [0.4.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.1
 [0.4.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.0
