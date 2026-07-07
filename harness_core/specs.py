@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,64 @@ class Spec:
     content_hash: str
     type: str | None = None  # feat | fix | chore | debug; None => unset/unrecognised
     branch: str | None = None  # feature branch name; None => unset
+    review_panel: int | None = None  # per-spec reviewer count; None => use global default
+
+
+# Matches a `## Heading` line, capturing the heading text (anything after
+# the leading `## `, trailing whitespace trimmed).
+_SECTION_HEADING_RE = re.compile(r"^\s*##\s+(.+?)\s*$")
+# Strips a single trailing parenthetical, e.g. "(functional)" or
+# "(technical — advisory)", so headings that only differ by that suffix
+# normalize to the same section name.
+_PAREN_SUFFIX_RE = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def _normalize_section_name(heading_text: str) -> str:
+    return _PAREN_SUFFIX_RE.sub("", heading_text).strip().lower()
+
+
+def split_sections(body: str) -> dict[str, str]:
+    """Split a spec body into its ``## `` sections, keyed by normalized name.
+
+    A name is the heading text lowercased with any trailing parenthetical
+    stripped, so ``## Goal (functional)`` and ``## GOAL`` both key as
+    ``"goal"``. Each value is the section's own text (heading line plus
+    body). A section whose body (everything after the heading line) is
+    blank is dropped -- to callers, a heading with nothing under it is
+    indistinguishable from a missing section.
+    """
+    lines = body.splitlines()
+    headings = [(i, _normalize_section_name(m.group(1)))
+                for i, line in enumerate(lines)
+                if (m := _SECTION_HEADING_RE.match(line))]
+
+    sections: dict[str, str] = {}
+    for idx, (start, name) in enumerate(headings):
+        end = headings[idx + 1][0] if idx + 1 < len(headings) else len(lines)
+        content = "\n".join(lines[start + 1:end]).strip()
+        if content:
+            sections[name] = f"{lines[start].strip()}\n\n{content}"
+    return sections
+
+
+def select_sections(sections: dict[str, str], names: list[str],
+                     required: set[str] | None = None) -> str | None:
+    """Reassemble ``names`` (in order) from a :func:`split_sections` result.
+
+    Returns ``None`` -- signalling "fall back to the full body" -- when any
+    name listed in ``required`` is missing, or when nothing was selected at
+    all. Names not in ``required`` are included only when present.
+    """
+    required = required or set()
+    parts: list[str] = []
+    for name in names:
+        text = sections.get(name)
+        if not text:
+            if name in required:
+                return None
+            continue
+        parts.append(text)
+    return "\n\n".join(parts) if parts else None
 
 
 def _as_list(value) -> list[str]:
@@ -82,6 +141,12 @@ def load_specs(specs: Path) -> list[Spec]:
         branch = str(branch_raw).strip() if branch_raw else None
         branch = branch or None
 
+        review_panel_raw = meta.get("review_panel")
+        try:
+            review_panel = max(1, int(str(review_panel_raw).strip()))
+        except (TypeError, ValueError):
+            review_panel = None
+
         specs.append(Spec(
             id=tid,
             title=str(meta.get("title") or tid),
@@ -91,5 +156,6 @@ def load_specs(specs: Path) -> list[Spec]:
             content_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
             type=spec_type,
             branch=branch,
+            review_panel=review_panel,
         ))
     return specs

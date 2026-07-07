@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .claude import build_prompt, invoke_claude
+from .agent import build_prompt, invoke_agent
 from .commands import run_command
 from .config import Settings
 from .docs import update_changelog, update_readme_best_effort
@@ -70,14 +70,14 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
         claude_log = log_base / f"attempt-{attempt}.claude.log"
         t0 = time.monotonic()
-        ok_claude, _ = invoke_claude(
+        ok_agent, _ = invoke_agent(
             build_prompt(spec, failure_history,
                          settings.max_failure_chars, stack_name),
-            settings.project_dir, settings.coding_model, settings.permission_mode,
-            settings.claude_bin, claude_log, settings.agent_timeout,
-            log_composition=True,
+            settings.project_dir, settings.coding_model, access="write",
+            bin=settings.claude_bin, driver=settings.driver, log_path=claude_log,
+            timeout=settings.agent_timeout, log_composition=True,
         )
-        reporter.model_done(ok_claude, time.monotonic() - t0, claude_log)
+        reporter.model_done(ok_agent, time.monotonic() - t0, claude_log)
 
         verify_ok, failure_report, failed_cmds = _run_gates(
             verify_cmds, settings.project_dir, log_base, attempt,
@@ -102,7 +102,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             t0 = time.monotonic()
             structure_ok, findings = review_structure(
                 spec, settings.project_dir, settings.review_model,
-                settings.review_permission_mode, settings.claude_bin, slog,
+                settings.claude_bin, settings.driver, slog,
                 settings.max_failure_chars, settings.agent_timeout,
             )
             reporter.structure_result(structure_ok, time.monotonic() - t0, slog)
@@ -122,14 +122,15 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         # `type` can additionally skip it (see specs.review_required).
         review_ok: bool | None = None
         if verify_ok and settings.review_enabled and review_required(spec.type):
+            panel = spec.review_panel if spec.review_panel is not None else settings.review_panel
             rlog = log_base / f"attempt-{attempt}.review.log"
-            reporter.review_start(settings.review_model, settings.review_panel)
+            reporter.review_start(settings.review_model, panel)
             t0 = time.monotonic()
             review_ok, findings, verdicts = review_acceptance(
                 spec, settings.project_dir, settings.review_model,
-                settings.review_permission_mode, settings.claude_bin, rlog,
+                settings.claude_bin, settings.driver, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
-                settings.review_panel,
+                panel,
             )
             elapsed = time.monotonic() - t0
             reporter.review_panel(verdicts)
@@ -155,7 +156,9 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                     settings.project_dir,
                     f"{spec.id} {spec.title}",
                     spec.id,
+                    settings.coding_model,
                     settings.claude_bin,
+                    settings.driver,
                     log_base / f"attempt-{attempt}.commit.log",
                     settings.agent_timeout,
                 )
@@ -197,12 +200,13 @@ def _finish_feature_group(base_branch: str, branch: str, group_specs: list[Spec]
     update_changelog(settings.project_dir, group_specs)
     update_readme_best_effort(
         settings.project_dir, group_specs, settings.coding_model,
-        settings.permission_mode, settings.claude_bin,
+        settings.claude_bin, settings.driver,
         log_base / "readme.log", settings.agent_timeout,
     )
     commit = git_commit(
         settings.project_dir, f"update docs for {branch}", group_specs[-1].id,
-        settings.claude_bin, log_base / "docs-commit.log", settings.agent_timeout,
+        settings.coding_model, settings.claude_bin, settings.driver,
+        log_base / "docs-commit.log", settings.agent_timeout,
     )
     reporter.feature_docs_updated(branch, commit)
 

@@ -20,10 +20,11 @@ into several ordered specs.
 
 1. **Read the template first.** Open `specs/TEMPLATE.md` and treat its structure
    as canonical (frontmatter keys + the functional Goal / Acceptance Criteria /
-   Out of Scope sections, plus the technical — advisory Files and Implementation
-   Notes sections). The reviewer judges only the functional sections; the Files
-   and Implementation Notes sections are context for the coder, not extra
-   requirements.
+   Out of Scope sections, plus the technical Files and Implementation Notes
+   sections). The acceptance reviewer judges only the functional sections and
+   treats neither technical section as extra requirements; note, though, that
+   the Files tree's tags are separately enforced by the harness's structure gate
+   (see the Files rules below), so keep them accurate.
 
 2. **Understand the target project.** Specs describe changes to the *target
    project* the harness edits (the `--project-dir`), in whatever language/stack
@@ -49,13 +50,38 @@ into several ordered specs.
 
 6. **Write each file** following the format rules below. Then validate.
 
-7. **Validate** by running a dry run (no model calls):
-   ```bash
-   python3 harness.py --specs ./specs --project-dir <project> --dry-run
-   ```
-   or `--list` to see each spec's state. Fix any parse errors (e.g. a
-   "duplicate spec id" error means an id collides). Tell the user the files you
-   created and that they passed the dry run.
+7. **Validate** in two steps.
+
+   a. **Dry run** (no model calls) — parses every file:
+      ```bash
+      python3 harness.py --specs ./specs --project-dir <project> --dry-run
+      ```
+      or `--list` to see each spec's state. Fix any parse errors (e.g. a
+      "duplicate spec id" error means an id collides).
+
+   b. **Check the `## Files` sections** — enforces tag hygiene (every **file**
+      entry must carry exactly one tag — `-- ADD`/`-- MODIFY`/`-- DELETE`/
+      `-- RENAME`, or `-- READ` for a file only read/imported; a bare `#` comment
+      on a file, or an unrecognised `-- WORD`, is an error) and replays each
+      spec's Files tree on top of the previous specs' to flag cross-spec
+      inconsistencies (a `-- MODIFY` of a file nothing creates, an `-- ADD` of a
+      file that already exists, a `-- RENAME` from a moved path, a
+      context/`(S-NNN)` citation that names a spec which doesn't produce the
+      file):
+      ```bash
+      python3 .claude/skills/create-specs/scripts/check_specs_files.py --specs ./specs
+      ```
+      **Fix every error** — each is a structural contradiction (the script exits
+      non-zero while any remain). Review the **warnings**: in the default lenient
+      mode a reference to a path nothing in the backlog creates is only a warning,
+      since a section-less scaffold spec (or the framework) may provide it —
+      confirm each such file really is produced earlier or exists in the target
+      project, then either add the missing `-- ADD` or leave it. If the target
+      project already exists on disk, pass `--project-dir <project>` to resolve
+      those warnings precisely (unknown references become hard errors).
+
+   Then tell the user the files you created and that they passed the dry run and
+   the Files-section check.
 
 ## Frontmatter — strict format
 
@@ -84,6 +110,7 @@ Keys:
 | `depends_on` | yes | List of ids that must pass first (use `[]` if none). |
 | `verify` | no | **Omit entirely** to use the harness's auto-detected stack gates (lint/test/build for the detected stack). Only include it to override gates for this one spec, using commands that fit the project's stack. An explicit list — even `[]` — replaces the defaults. |
 | `branch` | no | Names the feature branch this spec's work belongs on, e.g. `feature/search-box`. Giving two or more specs the same `branch` value groups them into one feature that the harness branches, completes, and merges back as a unit. Specs sharing a feature **must be numbered consecutively** — the harness groups by sorted filename order, not by the `branch` value alone. |
+| `review_panel` | no | Positive integer overriding the global `--review-panel` / `HARNESS_REVIEW_PANEL` for this spec's acceptance review only. Omit to use the global default. Size it by the step's importance/complexity/risk: leave a trivial, low-risk change at the default (1), and give a complex or high-blast-radius change a larger panel (e.g. `3`). The verdict is a majority vote across the panel, so prefer an odd size to avoid ties. |
 
 ## Body — strict format
 
@@ -101,15 +128,27 @@ concrete and self-contained.
   spec's *behaviour*, not restate the gates.
 - **## Out of Scope** (optional — delete if unused) — explicitly excluded work,
   to keep the agent from wandering.
-- **## Files (technical — advisory)** (optional — delete the heading if unused)
-  — a partial project tree (a `tree`-style code block) of the files the spec is
-  expected to touch, so the coder edits the right existing file in place instead
-  of creating a duplicate. Tag changed entries inline at the end of the line with
-  `-- MODIFY`, `-- ADD`, or `-- DELETE`/`-- RENAME`; leave surrounding entries
-  untagged as context. Show only paths you can confirm exist (or genuinely new
-  files); do not invent paths. Advisory only, exactly like Implementation Notes
-  — the reviewer does not treat it as extra requirements, so it guides the coder
-  without risking spurious review failures.
+- **## Files (technical — enforced by the structure gate)** (optional — delete
+  the heading if unused) — a partial project tree (a `tree`-style code block) of
+  the files the spec touches, so the coder edits the right existing file in place
+  instead of creating a duplicate. Tag every meaningful **file** line at the end
+  of the line with one keyword:
+  - `-- ADD` — create this new file
+  - `-- MODIFY` — edit this existing file in place
+  - `-- READ` — the coder reads/imports this file but does **not** change it (an
+    earlier spec created it, or it already exists in the target project). Use it
+    to give a reference file its provenance, e.g.
+    `resolve-owner.ts    -- READ    resolveOwner(); from S-023`.
+  - `-- DELETE` / `-- RENAME` — only when genuinely required.
+
+  Leave only directory/parent nodes untagged (they just place things in the
+  tree). **Do not** describe a reference file with a bare `#` comment — tag it
+  `-- READ` instead: the structure gate parses the keyword, and an untagged
+  description gets mis-read as part of the file path. Show only paths you can
+  confirm exist (or genuinely new files); do not invent paths. The acceptance
+  reviewer does not treat this section as extra requirements, but the harness's
+  **structure gate** checks the tagged entries against what the coder actually
+  changed, so the tags must be accurate.
 - **## Implementation Notes (technical — advisory)** (optional — delete the
   heading if unused) — files, modules, patterns, and existing test conventions
   the implementer should know. Advisory only: the reviewer does not judge this
@@ -121,4 +160,13 @@ concrete and self-contained.
 - Each spec is independently commit-able and minimal.
 - `depends_on` and file numbering agree (a dependency has a lower number).
 - No invented file paths; assumptions live in Implementation Notes, phrased as assumptions.
-- The dry run parses every file with no errors and no duplicate ids.
+- Every **file** entry in a `## Files` tree carries exactly one tag; only
+  directory/parent nodes are untagged. A file the spec only reads or imports is
+  tagged `-- READ`, never left as a bare `#` comment (the linter errors on any
+  untagged file). Every `-- MODIFY`/`-- DELETE`/`-- RENAME`/`-- READ` target is a
+  file an *earlier* spec creates (via `-- ADD`/`-- RENAME`) or that the target
+  project already has; `-- ADD` is only for genuinely new files. When a `-- READ`
+  comment says a file comes "from S-NNN", spec S-NNN's own `## Files` section
+  must actually produce it.
+- The dry run parses every file with no errors and no duplicate ids, and
+  `check_specs_files.py` reports zero errors.

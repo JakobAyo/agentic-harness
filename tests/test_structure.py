@@ -11,10 +11,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from harness_core.config import DEFAULT_REVIEW_PERMISSION_MODE
+from harness_core.driver import ClaudeDriver
 from harness_core.specs import Spec
 from harness_core.structure import (
     FilesSection,
+    StructureReport,
+    build_structure_prompt,
     compare,
     has_enforceable_structure,
     parse_files_section,
@@ -26,6 +28,7 @@ TEMPLATE_TREE = """\
 src/
 ├── lib/
 │   ├── schedule.ts                 -- MODIFY   add the recurring-event branch
+│   ├── time.ts                     -- READ     formatTime(); already in the repo
 │   └── ics/
 │       ├── builder.ts              -- ADD      new .ics builder
 │       └── builder.test.ts         -- ADD      golden-file cases
@@ -42,6 +45,49 @@ def _body_with_files(tree: str, heading: str = "## Files (technical — enforced
         f"```text\n{tree}\n```\n\n"
         "## Implementation Notes\n\nnotes here\n"
     )
+
+
+_FULL_BODY = """\
+## Goal (functional)
+
+GOAL_MARKER text.
+
+## Acceptance Criteria (functional)
+
+- [ ] AC_MARKER one.
+
+## Files (technical — enforced by the structure gate)
+
+```text
+src/
+└── a.ts        -- MODIFY   FILES_MARKER
+```
+
+## Implementation Notes (technical — advisory)
+
+IMPL_MARKER details.
+"""
+
+
+class BuildStructurePromptTests(unittest.TestCase):
+    def test_prompt_includes_goal_and_files_but_excludes_criteria_and_notes(self):
+        spec = Spec(id="S-1", title="t", verify=None, body=_FULL_BODY,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+        prompt = build_structure_prompt(spec, StructureReport())
+
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("FILES_MARKER", prompt)
+        self.assertNotIn("AC_MARKER", prompt)
+        self.assertNotIn("IMPL_MARKER", prompt)
+
+    def test_missing_files_heading_falls_back_to_full_body(self):
+        body = "## Goal\n\nGOAL_MARKER.\n\n## Implementation Notes\n\nIMPL_MARKER.\n"
+        spec = Spec(id="S-1", title="t", verify=None, body=body,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+        prompt = build_structure_prompt(spec, StructureReport())
+
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("IMPL_MARKER", prompt)
 
 
 class ParseFilesSectionTests(unittest.TestCase):
@@ -64,6 +110,7 @@ class ParseFilesSectionTests(unittest.TestCase):
             section.all_paths,
             {
                 "src/lib/schedule.ts",
+                "src/lib/time.ts",  # a -- READ context file: known, not tagged
                 "src/lib/ics/builder.ts",
                 "src/lib/ics/builder.test.ts",
                 "src/app/api/generate/route.ts",
@@ -87,6 +134,55 @@ class ParseFilesSectionTests(unittest.TestCase):
         # The untagged context file is tracked so a later change to it is not
         # mistaken for an undeclared surprise.
         self.assertIn("src/config.ts", section.all_paths)
+
+    def test_read_tag_is_context_not_enforced(self):
+        tree = (
+            "src/\n"
+            "├── a.ts        -- MODIFY   the change\n"
+            "└── dep.ts      -- READ     imported; from S-003\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        # READ never joins the enforced set...
+        self.assertEqual(section.tagged, [("src/a.ts", "MODIFY")])
+        # ...but is still known, so touching it isn't an undeclared surprise,
+        # and its path is clean (the "from S-003" comment is not baked in).
+        self.assertIn("src/dep.ts", section.all_paths)
+
+    def test_hash_comment_is_stripped_from_the_path(self):
+        # Regression: an untagged context line's `#` comment used to be folded
+        # into the reconstructed path, corrupting `all_paths`.
+        tree = (
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── client.ts   # from S-015B — Prisma client; import\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        self.assertIn("src/client.ts", section.all_paths)
+        self.assertNotIn(
+            "src/client.ts   # from S-015B — Prisma client; import",
+            section.all_paths,
+        )
+
+    def test_read_and_context_files_are_not_undeclared_when_changed(self):
+        tree = (
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── dep.ts      -- READ     from S-003\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        report = compare(section, {"src/a.ts": "M", "src/dep.ts": "M"})
+        self.assertTrue(report.clean)
+        self.assertEqual(report.undeclared, [])
+
+    def test_full_line_comment_inside_the_fence_is_not_a_file(self):
+        tree = (
+            "src/\n"
+            "# these are all pre-existing — do NOT recreate:\n"
+            "└── a.ts        -- MODIFY\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        self.assertEqual(section.tagged, [("src/a.ts", "MODIFY")])
+        self.assertEqual(section.all_paths, {"src/a.ts"})
 
     def test_returns_none_without_a_files_section(self):
         self.assertIsNone(parse_files_section("## Goal\n\nno files section here\n"))
@@ -179,21 +275,21 @@ class ReviewStructureTests(unittest.TestCase):
             return 0, raw, "", False
 
         with patch("harness_core.structure.changed_paths", return_value=changeset), \
-             patch("harness_core.claude.run_capped",
+             patch("harness_core.agent.run_capped",
                    side_effect=fake_run_capped) as capped:
             result = review_structure(
                 self._spec(self.body), Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                "claude", ClaudeDriver(), self.log_path,
             )
         return result, capped
 
     def test_no_files_section_passes_without_touching_git_or_agent(self):
         changed = MagicMock()
         with patch("harness_core.structure.changed_paths", changed), \
-             patch("harness_core.claude.run_capped") as capped:
+             patch("harness_core.agent.run_capped") as capped:
             ok, feedback = review_structure(
                 self._spec("## Goal\n\nno files here\n"), Path("/tmp/project"),
-                "claude-opus-4-8", DEFAULT_REVIEW_PERMISSION_MODE, "claude",
+                "claude-opus-4-8", "claude", ClaudeDriver(),
                 self.log_path,
             )
         self.assertTrue(ok)

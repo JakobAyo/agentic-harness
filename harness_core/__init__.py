@@ -27,11 +27,12 @@ The implementation is split by responsibility:
   state        -- resumable, idempotent run state
   environment  -- stack-profile detection + default gates
   commands     -- shell command execution with logging
-  claude       -- prompt building + headless Claude Code invocation
+  driver       -- the driver seam (backend selection, e.g. claude)
+  agent        -- prompt building + headless agent invocation via the driver
   git          -- per-spec commits
   reporter     -- color-aware wrapper for all run/process output
   runner       -- the per-spec feedback loop
   cli          -- argument parsing + wiring (entrypoint: main)
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"

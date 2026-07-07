@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .config import Settings, env_defaults, load_dotenv
+from .driver import get_driver
 from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
@@ -69,12 +70,24 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     help="Run even if the project's git tree has uncommitted changes "
                          "(otherwise the harness refuses, since the first spec's commit "
                          "would sweep them up).")
+    ap.add_argument("--driver", default=defaults["driver"],
+                    help="Backend that invokes the coding agent: claude | pi "
+                         "(HARNESS_DRIVER; default: claude).")
     ap.add_argument("--permission-mode", default=defaults["permission_mode"],
                     help="claude --permission-mode for the coder (HARNESS_PERMISSION_MODE).")
     ap.add_argument("--review-permission-mode", default=defaults["review_permission_mode"],
                     help="claude --permission-mode for the read-only acceptance reviewer "
                          "(HARNESS_REVIEW_PERMISSION_MODE); must not allow edits.")
     ap.add_argument("--claude-bin", default=defaults["claude_bin"])
+    ap.add_argument("--coder-tools", default=defaults["coder_tools"],
+                    help="pi --tools allowlist for the coder (HARNESS_CODER_TOOLS). "
+                         "Empty (default) keeps pi's built-in tools.")
+    ap.add_argument("--review-tools", default=defaults["review_tools"],
+                    help="pi --tools allowlist for the read-only acceptance reviewer "
+                         "(HARNESS_REVIEW_TOOLS; default 'read,grep,find,ls'); must not "
+                         "allow edits.")
+    ap.add_argument("--pi-bin", default=defaults["pi_bin"],
+                    help="pi binary (HARNESS_PI_BIN).")
     ap.add_argument("--stack", default=defaults["stack"],
                     help="Force a stack profile instead of auto-detecting (HARNESS_STACK). "
                          "One of: auto | " + " | ".join(known_stacks()) + ".")
@@ -108,6 +121,22 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
     project_dir = Path(args.project_dir).resolve()
     state_dir = (Path(args.state_dir).resolve() if args.state_dir
                  else project_dir / ".harness")
+    driver_cls = get_driver(args.driver)
+    # Each driver expresses "who may edit" differently -- claude via a
+    # permission mode, pi via a tool allowlist -- so the role config and the
+    # resolved bin are picked per driver rather than threaded generically.
+    if args.driver == "pi":
+        driver = driver_cls(tools={
+            "write": args.coder_tools,
+            "read": args.review_tools,
+        })
+        bin = args.pi_bin
+    else:
+        driver = driver_cls(permission_modes={
+            "write": args.permission_mode,
+            "read": args.review_permission_mode,
+        })
+        bin = args.claude_bin
     return Settings(
         specs=Path(args.specs).resolve(),
         project_dir=project_dir,
@@ -119,9 +148,8 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         review_panel=args.review_panel,
         structure_gate_enabled=args.structure_gate,
         max_attempts=args.max_attempts,
-        permission_mode=args.permission_mode,
-        review_permission_mode=args.review_permission_mode,
-        claude_bin=args.claude_bin,
+        driver=driver,
+        claude_bin=bin,
         package_manager=args.package_manager,
         stack=args.stack,
         min_coverage=args.min_coverage,
@@ -150,7 +178,11 @@ def cmd_dry_run(specs: list[Spec], state: State, settings: Settings,
 
 def main() -> int:
     load_dotenv()
-    defaults = env_defaults()
+    try:
+        defaults = env_defaults()
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     args = build_parser(defaults).parse_args()
 
     if not args.specs:
@@ -162,7 +194,11 @@ def main() -> int:
     if args.verify is None:
         args.verify = defaults["verify"]
 
-    settings = settings_from_args(args)
+    try:
+        settings = settings_from_args(args)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
     try:
         specs = load_specs(settings.specs)
@@ -214,16 +250,17 @@ def main() -> int:
                   file=sys.stderr)
             return 2
 
-        # Preflight: the claude binary must be runnable.
+        # Preflight: the active driver's binary must be runnable.
+        bin_flag = "--pi-bin" if args.driver == "pi" else "--claude-bin"
         if subprocess.run([settings.claude_bin, "--version"],
                           capture_output=True, text=True).returncode != 0:
             print(f"error: '{settings.claude_bin}' not runnable. Install/authenticate "
-                  "Claude Code or pass --claude-bin.", file=sys.stderr)
+                  f"the '{args.driver}' driver's CLI or pass {bin_flag}.", file=sys.stderr)
             return 2
 
         # Deliver bundled skills so the headless agents (cwd=project-dir) can
         # discover and lazy-load them instead of us inlining every methodology.
-        synced = sync_agent_skills(settings.project_dir)
+        synced = sync_agent_skills(settings.project_dir, settings.driver.skills_dir_name)
         if synced:
             reporter.skills_synced(synced)
 

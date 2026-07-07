@@ -11,24 +11,78 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.config import DEFAULT_PERMISSION_MODE, DEFAULT_REVIEW_PERMISSION_MODE
+from harness_core.driver import ClaudeDriver
 from harness_core.review import build_review_prompt, review_acceptance
 from harness_core.specs import Spec
 
 _SPEC = Spec(id="S-000", title="dummy", verify=None, body="body",
             path=Path("/tmp/dummy.md"), content_hash="deadbeef")
 
+_FULL_BODY = """\
+## Goal (functional)
+
+GOAL_MARKER text.
+
+## Acceptance Criteria (functional)
+
+- [ ] AC_MARKER one.
+
+## Out of Scope
+
+- OOS_MARKER.
+
+## Files (technical — enforced by the structure gate)
+
+```text
+src/
+└── a.ts        -- MODIFY   FILES_MARKER
+```
+
+## Implementation Notes (technical — advisory)
+
+IMPL_MARKER details.
+"""
+
 
 def _fake_run_capped_for(verdicts):
-    """Build a run_capped side_effect that returns `verdicts` in call order.
+    """Build a run_capped side_effect that maps responses to reviewers by lens.
 
-    Each entry is (ok, result_text); `ok` drives the JSON `is_error` flag so
-    `invoke_claude` reports it regardless of the fake exit code.
+    Each entry is (ok, result_text); `ok` drives the JSON `is_error` flag.
+    For a panel (len > 1) each entry is keyed to the reviewer by detecting the
+    LENSES label in the prompt embedded in ``cmd`` — safe under concurrent
+    execution where call order is nondeterministic. For a single reviewer
+    (no lens) the sole entry is returned directly.
     """
-    responses = iter(verdicts)
+    from harness_core.review import LENSES
+
+    if len(verdicts) == 1:
+        ok, text = verdicts[0]
+
+        def fake_single(cmd, **kwargs):
+            raw = json.dumps({"result": text, "is_error": not ok})
+            return 0, raw, "", False
+
+        return fake_single
+
+    # reviewer i uses LENSES[i % len(LENSES)]; map label -> (ok, text).
+    lens_map = {
+        LENSES[i % len(LENSES)].split(" -- ", 1)[0].strip(): entry
+        for i, entry in enumerate(verdicts)
+    }
 
     def fake_run_capped(cmd, **kwargs):
-        ok, text = next(responses)
+        # The prompt is the argument after "-p" in cmd.
+        prompt = ""
+        for j, arg in enumerate(cmd):
+            if arg == "-p" and j + 1 < len(cmd):
+                prompt = cmd[j + 1]
+                break
+        for label, (ok, text) in lens_map.items():
+            if label in prompt:
+                raw = json.dumps({"result": text, "is_error": not ok})
+                return 0, raw, "", False
+        # Fallback: no lens matched (should not happen in a well-formed test).
+        ok, text = verdicts[0]
         raw = json.dumps({"result": text, "is_error": not ok})
         return 0, raw, "", False
 
@@ -36,15 +90,28 @@ def _fake_run_capped_for(verdicts):
 
 
 class BuildReviewPromptTests(unittest.TestCase):
-    def test_prompt_instructs_technical_notes_are_advisory_not_extra_requirements(self):
-        prompt = build_review_prompt(_SPEC)
+    def test_prompt_includes_functional_sections_but_excludes_files_and_notes(self):
+        spec = Spec(id="S-000", title="dummy", verify=None, body=_FULL_BODY,
+                    path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+        prompt = build_review_prompt(spec)
 
-        self.assertIn("functional sections", prompt)
-        self.assertIn("advisory", prompt)
-        self.assertIn("not an additional requirement", prompt)
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("AC_MARKER", prompt)
+        self.assertIn("OOS_MARKER", prompt)
+        self.assertNotIn("FILES_MARKER", prompt)
+        self.assertNotIn("IMPL_MARKER", prompt)
+
+    def test_missing_acceptance_criteria_heading_falls_back_to_full_body(self):
+        body = "## Goal\n\nGOAL_MARKER.\n\n## Implementation Notes\n\nIMPL_MARKER.\n"
+        spec = Spec(id="S-000", title="dummy", verify=None, body=body,
+                    path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+        prompt = build_review_prompt(spec)
+
+        self.assertIn("GOAL_MARKER", prompt)
+        self.assertIn("IMPL_MARKER", prompt)
 
 
-class ReviewPermissionModeTests(unittest.TestCase):
+class ReviewAccessRoleTests(unittest.TestCase):
     def test_reviewer_command_uses_read_only_mode_not_accept_edits(self):
         spec = Spec(id="S-000", title="dummy", verify=None, body="body",
                     path=Path("/tmp/dummy.md"), content_hash="deadbeef")
@@ -55,18 +122,19 @@ class ReviewPermissionModeTests(unittest.TestCase):
             recorded_cmds.append(cmd)
             return 0, fake_response, "", False
 
-        with patch("harness_core.claude.run_capped", side_effect=fake_run_capped):
+        driver = ClaudeDriver()
+        with patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
             review_acceptance(
                 spec, Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", Path("/tmp/log.txt"),
+                "claude", driver, Path("/tmp/log.txt"),
             )
 
         self.assertEqual(len(recorded_cmds), 1)
         cmd = recorded_cmds[0]
         self.assertIn("--permission-mode", cmd)
         mode_idx = cmd.index("--permission-mode") + 1
-        self.assertEqual(cmd[mode_idx], DEFAULT_REVIEW_PERMISSION_MODE)
-        self.assertNotIn(DEFAULT_PERMISSION_MODE, cmd)
+        self.assertEqual(cmd[mode_idx], driver.permission_modes["read"])
+        self.assertNotIn(driver.permission_modes["write"], cmd)
 
 
 class ReviewPanelMajorityTests(unittest.TestCase):
@@ -76,11 +144,11 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def _run(self, verdicts, panel_size):
-        with patch("harness_core.claude.run_capped",
+        with patch("harness_core.agent.run_capped",
                    side_effect=_fake_run_capped_for(verdicts)):
             return review_acceptance(
                 _SPEC, Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                "claude", ClaudeDriver(), self.log_path,
                 panel_size=panel_size,
             )
 
@@ -141,11 +209,11 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def _run(self, verdicts, panel_size):
-        with patch("harness_core.claude.run_capped",
+        with patch("harness_core.agent.run_capped",
                    side_effect=_fake_run_capped_for(verdicts)):
             return review_acceptance(
                 _SPEC, Path("/tmp/project"), "claude-opus-4-8",
-                DEFAULT_REVIEW_PERMISSION_MODE, "claude", self.log_path,
+                "claude", ClaudeDriver(), self.log_path,
                 panel_size=panel_size,
             )
 
@@ -172,6 +240,74 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertEqual(len(verdicts), 1)
         self.assertIsNone(verdicts[0].lens)
         self.assertEqual(verdicts[0].log_path, self.log_path)
+
+
+class ReviewPanelConcurrencyTests(unittest.TestCase):
+    """Verify that a panel's reviewers run concurrently and results stay ordered."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def test_panel_runs_concurrently(self):
+        """A 3-way barrier that all reviewers must reach would deadlock under
+        sequential execution but completes when reviewers run concurrently."""
+        import threading
+
+        barrier = threading.Barrier(3, timeout=5)
+
+        def fake_barrier_run_capped(cmd, **kwargs):
+            barrier.wait()
+            return 0, json.dumps({"result": "ok\nVERDICT: PASS", "is_error": False}), "", False
+
+        with patch("harness_core.agent.run_capped", side_effect=fake_barrier_run_capped):
+            ok, _, verdicts = review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=3,
+            )
+        self.assertTrue(ok)
+        self.assertEqual(len(verdicts), 3)
+
+    def test_panel_verdicts_stay_in_panel_order_when_reviewers_finish_out_of_order(self):
+        """Reviewer 0 finishes last; verdicts must still be in panel order."""
+        import threading
+
+        r1_done = threading.Event()
+        r2_done = threading.Event()
+
+        def fake_ordered_run_capped(cmd, **kwargs):
+            prompt = ""
+            for j, arg in enumerate(cmd):
+                if arg == "-p" and j + 1 < len(cmd):
+                    prompt = cmd[j + 1]
+                    break
+            if "correctness" in prompt:
+                # r0 waits for r1 and r2 to signal completion first
+                r1_done.wait(timeout=5)
+                r2_done.wait(timeout=5)
+                return (0, json.dumps({"result": "r0-pass\nVERDICT: PASS",
+                                       "is_error": False}), "", False)
+            elif "test quality" in prompt:
+                r1_done.set()
+                return (0, json.dumps({"result": "r1-fail\nVERDICT: FAIL",
+                                       "is_error": False}), "", False)
+            else:  # scope
+                r2_done.set()
+                return (0, json.dumps({"result": "r2-pass\nVERDICT: PASS",
+                                       "is_error": False}), "", False)
+
+        with patch("harness_core.agent.run_capped", side_effect=fake_ordered_run_capped):
+            _, _, verdicts = review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=3,
+            )
+
+        # Despite finishing in order r2, r1, r0 — verdicts stay in panel order.
+        self.assertEqual([v.lens for v in verdicts], ["correctness", "test quality", "scope"])
+        self.assertEqual([v.passed for v in verdicts], [True, False, True])
 
 
 if __name__ == "__main__":
