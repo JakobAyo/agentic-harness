@@ -426,7 +426,7 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_MODEL` | `--model` | active driver's default | Model for the acceptance-criteria **review** agent. |
 | `HARNESS_CODING_MODEL` | `--coding-model` | active driver's default | Model used for the **coding** itself. |
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
-| `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. |
+| `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. A spec's frontmatter `review_panel` overrides this (and the CLI flag) for that spec only. |
 | `HARNESS_STRUCTURE_GATE` | `--no-structure-gate` | `1` (on) | Enforce the spec's `## Files` plan after gates pass (diff + agent adjudication). Set `0` to skip. No-op for specs without a `## Files` section. |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per spec before the run halts. |
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
@@ -460,7 +460,7 @@ are flag-only (no env var).
 | `--model` | active driver's default | Model for the acceptance-criteria review agent. |
 | `--coding-model` | active driver's default | Model used for the coding itself. |
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
-| `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. |
+| `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. A spec's frontmatter `review_panel` overrides this for that spec only. |
 | `--no-structure-gate` | (gate on) | Disable the `## Files` structure gate. No-op for specs without a `## Files` section. |
 | `--max-attempts` | `5` | Retries per spec before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |

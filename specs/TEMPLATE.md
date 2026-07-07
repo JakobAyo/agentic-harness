@@ -21,6 +21,12 @@ verify:
   - <lint command>
   - <test command>
   - <build command>
+# OPTIONAL: positive integer overriding the global --review-panel /
+# HARNESS_REVIEW_PANEL for this spec's acceptance review only. Omit this key
+# to use the global default. Size it to the step's importance/complexity/risk:
+# leave it at the default for a trivial, low-risk change; use a larger panel
+# (e.g. 3) for a complex or high-blast-radius one.
+review_panel: 3
 ---
 
 ## Goal (functional)
