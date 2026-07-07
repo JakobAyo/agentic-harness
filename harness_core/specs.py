@@ -32,6 +32,7 @@ class Spec:
     content_hash: str
     type: str | None = None  # feat | fix | chore | debug; None => unset/unrecognised
     branch: str | None = None  # feature branch name; None => unset
+    review_panel: int | None = None  # per-spec reviewer count; None => use global default
 
 
 # Matches a `## Heading` line, capturing the heading text (anything after
@@ -140,6 +141,12 @@ def load_specs(specs: Path) -> list[Spec]:
         branch = str(branch_raw).strip() if branch_raw else None
         branch = branch or None
 
+        review_panel_raw = meta.get("review_panel")
+        try:
+            review_panel = max(1, int(str(review_panel_raw).strip()))
+        except (TypeError, ValueError):
+            review_panel = None
+
         specs.append(Spec(
             id=tid,
             title=str(meta.get("title") or tid),
@@ -149,5 +156,6 @@ def load_specs(specs: Path) -> list[Spec]:
             content_hash=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
             type=spec_type,
             branch=branch,
+            review_panel=review_panel,
         ))
     return specs

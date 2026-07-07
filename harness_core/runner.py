@@ -122,14 +122,15 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         # `type` can additionally skip it (see specs.review_required).
         review_ok: bool | None = None
         if verify_ok and settings.review_enabled and review_required(spec.type):
+            panel = spec.review_panel if spec.review_panel is not None else settings.review_panel
             rlog = log_base / f"attempt-{attempt}.review.log"
-            reporter.review_start(settings.review_model, settings.review_panel)
+            reporter.review_start(settings.review_model, panel)
             t0 = time.monotonic()
             review_ok, findings, verdicts = review_acceptance(
                 spec, settings.project_dir, settings.review_model,
                 settings.claude_bin, settings.driver, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
-                settings.review_panel,
+                panel,
             )
             elapsed = time.monotonic() - t0
             reporter.review_panel(verdicts)
