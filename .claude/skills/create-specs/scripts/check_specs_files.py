@@ -2,8 +2,16 @@
 """Replay-check the `## Files` sections of a spec backlog for consistency.
 
 The harness runs specs in sorted-filename order, each applying its `## Files`
-tree (tagged ``-- ADD`` / ``-- MODIFY`` / ``-- DELETE`` / ``-- RENAME`` plus
-untagged *context* entries) on top of the project the previous specs produced.
+tree on top of the project the previous specs produced. **Every file entry must
+carry exactly one tag** at the end of the line: a tree-mutating ``-- ADD`` /
+``-- MODIFY`` / ``-- DELETE`` / ``-- RENAME``, or ``-- READ`` for a file the spec
+only reads/imports (it must already exist). Only directory/parent nodes may be
+untagged. A file with a bare ``#`` comment and no tag, or an unrecognised
+``-- WORD``, is a hard error: without a keyword neither the coder nor the
+structure gate can tell a file to change from one merely read, and an untagged
+description gets mis-parsed as part of the path. A ``-- READ`` entry is checked
+exactly like a context reference, and its trailing text is its comment so any
+``S-NNN`` citation is verified.
 
 This linter simulates that: it starts from an initial project tree and replays
 every spec's Files ops in order, checking each op is legal against the tree the
@@ -46,7 +54,12 @@ from dataclasses import dataclass, field
 # Parsing
 # --------------------------------------------------------------------------- #
 
-TAG_RE = re.compile(r"--\s+(ADD|MODIFY|DELETE|RENAME)\b(.*)$")
+VALID_TAGS = ("ADD", "MODIFY", "DELETE", "RENAME")  # tree-mutating ops
+CONTEXT_TAG = "READ"  # a file the spec reads/imports but does not change
+KNOWN_MARKERS = (*VALID_TAGS, CONTEXT_TAG)
+# Any `-- WORD` marker (recognised or not). We capture the word so an
+# unrecognised tag can be reported rather than silently ignored.
+MARKER_RE = re.compile(r"--\s+([A-Za-z]+)\b(.*)$")
 ID_RE = re.compile(r"^id:\s*(\S+)", re.MULTILINE)
 CITE_RE = re.compile(r"\bS-\d+[A-Za-z]?\b")
 RENAME_SRC_RE = re.compile(r"\bfrom\s+([^\s()]+)")
@@ -89,7 +102,9 @@ BASELINE_ALLOW = [
 class Entry:
     path: str
     is_dir: bool
-    tag: str | None  # ADD | MODIFY | DELETE | RENAME | None(context)
+    tag: str | None  # tree-mutating op: ADD | MODIFY | DELETE | RENAME | None
+    marker: str | None  # any recognised marker incl. READ; None => untagged
+    bad_marker: str | None  # a `-- WORD` whose WORD is not a recognised marker
     comment: str
     rename_src: str | None
     cited: list[str]
@@ -141,21 +156,34 @@ def parse_tree(block: str, base_line: int) -> list[Entry]:
             continue
         token = after.split()[0]
 
-        tag = None
+        tag = None          # tree-mutating op: ADD | MODIFY | DELETE | RENAME
+        marker = None       # any recognised marker incl. READ; None => untagged
+        bad_marker = None   # a `-- WORD` whose WORD is not a recognised marker
         comment = ""
-        tm = TAG_RE.search(raw)
-        if tm:
-            tag = tm.group(1)
-            comment = tm.group(2).strip()
-        else:
-            cm = re.search(r"#\s*(.*)$", after)
-            if cm:
-                comment = cm.group(1).strip()
+        # Look for a `-- MARKER` only in the part before any `#` comment, so a
+        # `--` sitting inside a comment is never mistaken for a marker.
+        pre, hash_sep, hash_rest = after.partition("#")
+        mm = MARKER_RE.search(pre)
+        if mm:
+            word = mm.group(1).upper()
+            comment = mm.group(2).strip()
+            if word in VALID_TAGS:
+                tag = marker = word
+            elif word == CONTEXT_TAG:
+                # `-- READ` is context (produced earlier / pre-existing), not a
+                # tree-mutating op, so tag stays None and it flows through the
+                # same "must already exist" check as any context entry.
+                marker = CONTEXT_TAG
+            else:
+                bad_marker = mm.group(1)  # keep original case for the message
+        elif hash_sep:
+            comment = hash_rest.strip()
 
         is_dir = token.endswith("/")
         # A real entry looks like a file (has an extension), a directory, or
-        # carries a tag. Prose/continuation lines (wrapped comments) are skipped.
-        if not (is_dir or "." in token or tag is not None):
+        # carries a marker. Prose/continuation lines (wrapped comments) are
+        # skipped; a bad marker is kept so it can be reported.
+        if not (is_dir or "." in token or marker is not None or bad_marker is not None):
             continue
 
         name = token.rstrip("/")
@@ -179,6 +207,8 @@ def parse_tree(block: str, base_line: int) -> list[Entry]:
                 path=norm(full),
                 is_dir=is_dir,
                 tag=tag,
+                marker=marker,
+                bad_marker=bad_marker,
                 comment=comment,
                 rename_src=rename_src,
                 cited=CITE_RE.findall(comment),
@@ -196,7 +226,8 @@ def load_specs(specs_dir: str) -> list[Spec]:
 
     specs: list[Spec] = []
     for name in files:
-        text = open(os.path.join(specs_dir, name), encoding="utf-8").read()
+        with open(os.path.join(specs_dir, name), encoding="utf-8") as fh:
+            text = fh.read()
         idm = ID_RE.search(text)
         block, base_line = extract_files_block(text)
         spec = Spec(file=name, sid=idm.group(1) if idm else None, has_files=block is not None)
@@ -295,10 +326,31 @@ class Replayer:
             if not spec.has_files:
                 continue
             for e in spec.entries:
+                self.check_tag(spec, e)
                 if e.is_dir:
                     self.apply_dir(spec, e)
                 else:
                     self.apply_file(spec, e)
+
+    def check_tag(self, spec: Spec, e: Entry):
+        """Strict tag hygiene (runs in every mode): every *file* entry must
+        carry exactly one recognised marker. Directory/parent nodes are exempt
+        -- they only place things in the tree. A file with a bare `#` comment
+        (or no annotation), or an unrecognised `-- WORD`, is an error: without a
+        keyword the coder and the structure gate can't tell a file to change
+        from one merely read, and an untagged description gets mis-parsed."""
+        if e.is_dir:
+            return
+        markers = " / ".join(f"-- {t}" for t in KNOWN_MARKERS)
+        if e.bad_marker is not None:
+            self.add("error", spec.file, e.line, e.path,
+                     f"unrecognised tag `-- {e.bad_marker}` on `{e.path}` -- "
+                     f"use one of {markers}")
+        elif e.marker is None:
+            self.add("error", spec.file, e.line, e.path,
+                     f"file `{e.path}` has no tag -- every file entry needs one "
+                     f"of {markers} (use `-- READ` for a file the spec only "
+                     f"reads/imports; a bare `#` comment is not a tag)")
 
     def apply_file(self, spec: Spec, e: Entry):
         p = e.path

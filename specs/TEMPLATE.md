@@ -47,16 +47,20 @@ Anything explicitly NOT part of this spec — keeps the agent from wandering.
 
 A partial project tree of the files this spec is expected to touch, so the coder
 edits the right existing file in place instead of creating a duplicate. Show
-enough of the tree to place each file in context — surrounding (untagged)
-entries are just there to show where things live; you do not need the whole
-repo. Tag the entries that change, at the end of the line:
+enough of the tree to place each file in context — you do not need the whole
+repo. Tag every meaningful **file** line, at the end of the line:
 
-- `-- MODIFY` — edit this existing file in place
 - `-- ADD` — create this new file
+- `-- MODIFY` — edit this existing file in place
+- `-- READ` — the coder reads/imports this file but does not change it (an
+  earlier spec created it, or it already exists in the repo)
 - `-- DELETE` / `-- RENAME` — only when genuinely required
 
-Use paths exactly as they appear in the repo; do not invent paths you haven't
-confirmed — the tags are checked. After the gates pass, the harness's **structure
+Leave only directory/parent nodes untagged — they just show where things live. A
+reference file you merely read should be tagged `-- READ`, not left with a bare
+`#` comment, so the structure gate parses it as a path rather than folding the
+comment into the filename. Use paths exactly as they appear in the repo; do not
+invent paths you haven't confirmed — the tags are checked. After the gates pass, the harness's **structure
 gate** compares this plan against what the coder actually changed (a
 deterministic diff, escalated to a review agent when they disagree) and fails the
 spec if a tagged file was ignored in favour of a duplicate, or the project was
@@ -68,6 +72,7 @@ allow-list.
 src/
 ├── lib/
 │   ├── schedule.ts                 -- MODIFY   add the recurring-event branch
+│   ├── time.ts                     -- READ     formatTime(); already in the repo
 │   └── ics/
 │       ├── builder.ts              -- ADD      new .ics builder
 │       └── builder.test.ts         -- ADD      golden-file cases

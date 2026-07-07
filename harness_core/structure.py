@@ -39,6 +39,8 @@ from .specs import Spec, select_sections, split_sections
 
 VALID_TAGS = ("ADD", "MODIFY", "DELETE", "RENAME")
 
+CONTEXT_TAG = "READ"
+
 # The sections the structure reviewer actually judges. Files is required --
 # in practice review_structure only ever calls the agent once a `## Files`
 # plan with tags exists, but the fallback still guards against a spec whose
@@ -53,6 +55,7 @@ _PREFIX_CHARS = set(" │├└─|`+-")
 _HEADING_RE = re.compile(r"^\s*##\s+Files\b", re.IGNORECASE)
 _ANY_HEADING_RE = re.compile(r"^\s*##\s+\S")
 _TAG_RE = re.compile(r"\s+--\s+(" + "|".join(VALID_TAGS) + r")\b")
+_ANNOTATION_RE = re.compile(r"\s+(?:--\s|#)")
 
 
 @dataclass
@@ -133,14 +136,12 @@ def _parse_tree_line(line: str) -> tuple[int, str, str | None] | None:
         return None  # blank or pure box-drawing
     depth = content_col // 4
     rest = line[content_col:]
+    if rest.startswith("#"):
+        return None  # a full-line comment inside the fence, not a file entry
 
     m = _TAG_RE.search(rest)
-    if m:
-        name = rest[:m.start()].strip()
-        tag = m.group(1).upper()
-    else:
-        name = rest.strip()
-        tag = None
+    tag = m.group(1).upper() if m else None
+    name = _ANNOTATION_RE.split(rest, 1)[0].strip()
     if not name:
         return None
     return depth, name, tag
@@ -262,6 +263,11 @@ def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
         "new file appeared elsewhere.",
         "  2. Silently restructuring the project -- moving/splitting code into "
         "places the plan never anticipated, without saying so.",
+        "",
+        "Entries tagged `-- READ` (or untagged directory/parent nodes) are "
+        "shown only for orientation -- the coder reads or imports them but is "
+        "not required to change them. Never FAIL because a `-- READ` file was, "
+        "or wasn't, touched; judge only the ADD/MODIFY/DELETE/RENAME entries.",
         "",
         "The tree is a PARTIAL, best-effort map. A deviation is acceptable when "
         "it is clearly justified and the coder made the minimal necessary "

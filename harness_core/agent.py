@@ -90,8 +90,8 @@ def build_prompt(spec: Spec, failure_history: list[dict] | None,
         "- Fix the real cause of failures; do not weaken tests, types, or lint configs to pass.",
         "- If the spec has a `## Files` section, treat its ADD/MODIFY/DELETE/RENAME "
         "tags as an enforced plan: edit the tagged existing files in place rather "
-        "than creating duplicates, and do not silently restructure. If you truly "
-        "need a file it doesn't list, make the minimal change and note why.",
+        "than creating duplicates, and do not silently restructure. Entries tagged "
+        "`-- READ` are files you read or import for context, not files to change. "
         "- Do NOT run git commands; the harness handles commits.",
     ]
     if failure_history:

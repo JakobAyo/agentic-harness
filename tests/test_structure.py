@@ -28,6 +28,7 @@ TEMPLATE_TREE = """\
 src/
 ├── lib/
 │   ├── schedule.ts                 -- MODIFY   add the recurring-event branch
+│   ├── time.ts                     -- READ     formatTime(); already in the repo
 │   └── ics/
 │       ├── builder.ts              -- ADD      new .ics builder
 │       └── builder.test.ts         -- ADD      golden-file cases
@@ -109,6 +110,7 @@ class ParseFilesSectionTests(unittest.TestCase):
             section.all_paths,
             {
                 "src/lib/schedule.ts",
+                "src/lib/time.ts",  # a -- READ context file: known, not tagged
                 "src/lib/ics/builder.ts",
                 "src/lib/ics/builder.test.ts",
                 "src/app/api/generate/route.ts",
@@ -132,6 +134,55 @@ class ParseFilesSectionTests(unittest.TestCase):
         # The untagged context file is tracked so a later change to it is not
         # mistaken for an undeclared surprise.
         self.assertIn("src/config.ts", section.all_paths)
+
+    def test_read_tag_is_context_not_enforced(self):
+        tree = (
+            "src/\n"
+            "├── a.ts        -- MODIFY   the change\n"
+            "└── dep.ts      -- READ     imported; from S-003\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        # READ never joins the enforced set...
+        self.assertEqual(section.tagged, [("src/a.ts", "MODIFY")])
+        # ...but is still known, so touching it isn't an undeclared surprise,
+        # and its path is clean (the "from S-003" comment is not baked in).
+        self.assertIn("src/dep.ts", section.all_paths)
+
+    def test_hash_comment_is_stripped_from_the_path(self):
+        # Regression: an untagged context line's `#` comment used to be folded
+        # into the reconstructed path, corrupting `all_paths`.
+        tree = (
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── client.ts   # from S-015B — Prisma client; import\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        self.assertIn("src/client.ts", section.all_paths)
+        self.assertNotIn(
+            "src/client.ts   # from S-015B — Prisma client; import",
+            section.all_paths,
+        )
+
+    def test_read_and_context_files_are_not_undeclared_when_changed(self):
+        tree = (
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── dep.ts      -- READ     from S-003\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        report = compare(section, {"src/a.ts": "M", "src/dep.ts": "M"})
+        self.assertTrue(report.clean)
+        self.assertEqual(report.undeclared, [])
+
+    def test_full_line_comment_inside_the_fence_is_not_a_file(self):
+        tree = (
+            "src/\n"
+            "# these are all pre-existing — do NOT recreate:\n"
+            "└── a.ts        -- MODIFY\n"
+        )
+        section = parse_files_section(_body_with_files(tree))
+        self.assertEqual(section.tagged, [("src/a.ts", "MODIFY")])
+        self.assertEqual(section.all_paths, {"src/a.ts"})
 
     def test_returns_none_without_a_files_section(self):
         self.assertIsNone(parse_files_section("## Goal\n\nno files section here\n"))

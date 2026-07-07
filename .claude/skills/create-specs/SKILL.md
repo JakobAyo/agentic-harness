@@ -20,10 +20,11 @@ into several ordered specs.
 
 1. **Read the template first.** Open `specs/TEMPLATE.md` and treat its structure
    as canonical (frontmatter keys + the functional Goal / Acceptance Criteria /
-   Out of Scope sections, plus the technical — advisory Files and Implementation
-   Notes sections). The reviewer judges only the functional sections; the Files
-   and Implementation Notes sections are context for the coder, not extra
-   requirements.
+   Out of Scope sections, plus the technical Files and Implementation Notes
+   sections). The acceptance reviewer judges only the functional sections and
+   treats neither technical section as extra requirements; note, though, that
+   the Files tree's tags are separately enforced by the harness's structure gate
+   (see the Files rules below), so keep them accurate.
 
 2. **Understand the target project.** Specs describe changes to the *target
    project* the harness edits (the `--project-dir`), in whatever language/stack
@@ -58,11 +59,15 @@ into several ordered specs.
       or `--list` to see each spec's state. Fix any parse errors (e.g. a
       "duplicate spec id" error means an id collides).
 
-   b. **Check the `## Files` sections** — replays each spec's Files tree on top
-      of the previous specs' and flags cross-spec inconsistencies (a `-- MODIFY`
-      of a file nothing creates, an `-- ADD` of a file that already exists, a
-      `-- RENAME` from a moved path, a context/`(S-NNN)` citation that names a
-      spec which doesn't produce the file):
+   b. **Check the `## Files` sections** — enforces tag hygiene (every **file**
+      entry must carry exactly one tag — `-- ADD`/`-- MODIFY`/`-- DELETE`/
+      `-- RENAME`, or `-- READ` for a file only read/imported; a bare `#` comment
+      on a file, or an unrecognised `-- WORD`, is an error) and replays each
+      spec's Files tree on top of the previous specs' to flag cross-spec
+      inconsistencies (a `-- MODIFY` of a file nothing creates, an `-- ADD` of a
+      file that already exists, a `-- RENAME` from a moved path, a
+      context/`(S-NNN)` citation that names a spec which doesn't produce the
+      file):
       ```bash
       python3 .claude/skills/create-specs/scripts/check_specs_files.py --specs ./specs
       ```
@@ -122,15 +127,27 @@ concrete and self-contained.
   spec's *behaviour*, not restate the gates.
 - **## Out of Scope** (optional — delete if unused) — explicitly excluded work,
   to keep the agent from wandering.
-- **## Files (technical — advisory)** (optional — delete the heading if unused)
-  — a partial project tree (a `tree`-style code block) of the files the spec is
-  expected to touch, so the coder edits the right existing file in place instead
-  of creating a duplicate. Tag changed entries inline at the end of the line with
-  `-- MODIFY`, `-- ADD`, or `-- DELETE`/`-- RENAME`; leave surrounding entries
-  untagged as context. Show only paths you can confirm exist (or genuinely new
-  files); do not invent paths. Advisory only, exactly like Implementation Notes
-  — the reviewer does not treat it as extra requirements, so it guides the coder
-  without risking spurious review failures.
+- **## Files (technical — enforced by the structure gate)** (optional — delete
+  the heading if unused) — a partial project tree (a `tree`-style code block) of
+  the files the spec touches, so the coder edits the right existing file in place
+  instead of creating a duplicate. Tag every meaningful **file** line at the end
+  of the line with one keyword:
+  - `-- ADD` — create this new file
+  - `-- MODIFY` — edit this existing file in place
+  - `-- READ` — the coder reads/imports this file but does **not** change it (an
+    earlier spec created it, or it already exists in the target project). Use it
+    to give a reference file its provenance, e.g.
+    `resolve-owner.ts    -- READ    resolveOwner(); from S-023`.
+  - `-- DELETE` / `-- RENAME` — only when genuinely required.
+
+  Leave only directory/parent nodes untagged (they just place things in the
+  tree). **Do not** describe a reference file with a bare `#` comment — tag it
+  `-- READ` instead: the structure gate parses the keyword, and an untagged
+  description gets mis-read as part of the file path. Show only paths you can
+  confirm exist (or genuinely new files); do not invent paths. The acceptance
+  reviewer does not treat this section as extra requirements, but the harness's
+  **structure gate** checks the tagged entries against what the coder actually
+  changed, so the tags must be accurate.
 - **## Implementation Notes (technical — advisory)** (optional — delete the
   heading if unused) — files, modules, patterns, and existing test conventions
   the implementer should know. Advisory only: the reviewer does not judge this
@@ -142,10 +159,13 @@ concrete and self-contained.
 - Each spec is independently commit-able and minimal.
 - `depends_on` and file numbering agree (a dependency has a lower number).
 - No invented file paths; assumptions live in Implementation Notes, phrased as assumptions.
-- Every `-- MODIFY`/`-- DELETE`/`-- RENAME` target and every context entry is a
+- Every **file** entry in a `## Files` tree carries exactly one tag; only
+  directory/parent nodes are untagged. A file the spec only reads or imports is
+  tagged `-- READ`, never left as a bare `#` comment (the linter errors on any
+  untagged file). Every `-- MODIFY`/`-- DELETE`/`-- RENAME`/`-- READ` target is a
   file an *earlier* spec creates (via `-- ADD`/`-- RENAME`) or that the target
-  project already has; `-- ADD` is only for genuinely new files. When a comment
-  says a file comes "from S-NNN", spec S-NNN's own `## Files` section must
-  actually produce it.
+  project already has; `-- ADD` is only for genuinely new files. When a `-- READ`
+  comment says a file comes "from S-NNN", spec S-NNN's own `## Files` section
+  must actually produce it.
 - The dry run parses every file with no errors and no duplicate ids, and
   `check_specs_files.py` reports zero errors.
