@@ -11,6 +11,7 @@ The reviewer is read-only: it inspects, it does not edit.
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -20,6 +21,16 @@ from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .specs import Spec, select_sections, split_sections
 
 VERDICT_PREFIX = "VERDICT:"
+
+# parse_verdict tolerates Markdown decoration (bold, headings, blockquotes,
+# list markers, inline code) and stray punctuation/emoji around the label or
+# value -- only the letters and the colon are load-bearing, so decoration is
+# scrubbed by dropping everything that isn't a letter, digit, colon, or
+# whitespace before the label/value are matched.
+_VERDICT_NOISE_RE = re.compile(r"[^A-Za-z0-9:\s]+")
+_VERDICT_LABEL_RE = re.compile(r"\bVERDICT\s*:\s*(.*)$", re.IGNORECASE)
+_PASS_TOKEN_RE = re.compile(r"\bPASS(?:ED)?\b", re.IGNORECASE)
+_FAIL_TOKEN_RE = re.compile(r"\bFAIL(?:ED)?\b", re.IGNORECASE)
 
 # The sections the acceptance reviewer actually judges. Acceptance Criteria
 # is required -- without it there is nothing to review -- so its absence
@@ -86,7 +97,9 @@ def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
         "## Output format",
         "Go through each acceptance criterion and briefly state whether it is met "
         "and the evidence. Then, as the VERY LAST line of your response, output "
-        "exactly one of:",
+        "exactly one of the following as a plain, undecorated line -- no bold, "
+        "heading, blockquote, list marker, code formatting, or other Markdown "
+        "decoration around it:",
         f"{VERDICT_PREFIX} PASS",
         f"{VERDICT_PREFIX} FAIL",
         "Output PASS only if every criterion is met. If any criterion is unmet, "
@@ -97,20 +110,38 @@ def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
 
 
 def parse_verdict(text: str) -> bool | None:
-    """True (PASS), False (FAIL), or None if no verdict line was found.
+    """True (PASS), False (FAIL), or None if no usable verdict line was found.
 
-    Scans every line and keeps the last ``VERDICT:`` it sees, so trailing
-    output wins over any the reviewer mentioned mid-explanation.
+    Scans every line and keeps the last recognisable ``VERDICT:`` line, so
+    trailing output wins over any the reviewer mentioned mid-explanation. A
+    line may be dressed up with Markdown (bold, headings, blockquotes, list
+    markers, inline code) or have punctuation/emoji around the label or
+    value -- that decoration is scrubbed before matching. A line whose label
+    is followed by both a PASS and a FAIL token is ambiguous and resets the
+    verdict to None rather than silently picking one; a line that mentions
+    "verdict" without a usable PASS/FAIL token after it is not a verdict line
+    at all and leaves whatever verdict came before it untouched.
     """
+    if not text:
+        return None
+
     verdict: bool | None = None
     for line in text.splitlines():
-        stripped = line.strip().upper()
-        if stripped.startswith(VERDICT_PREFIX):
-            rest = stripped[len(VERDICT_PREFIX):].strip()
-            if rest.startswith("PASS"):
-                verdict = True
-            elif rest.startswith("FAIL"):
-                verdict = False
+        cleaned = " ".join(_VERDICT_NOISE_RE.sub(" ", line).split())
+        match = _VERDICT_LABEL_RE.search(cleaned)
+        if not match:
+            continue
+        value = match.group(1)
+        has_pass = bool(_PASS_TOKEN_RE.search(value))
+        has_fail = bool(_FAIL_TOKEN_RE.search(value))
+        if has_pass and has_fail:
+            verdict = None
+        elif has_pass:
+            verdict = True
+        elif has_fail:
+            verdict = False
+        # else: label present but no recognisable token -- not a verdict
+        # line, leave the running verdict untouched.
     return verdict
 
 

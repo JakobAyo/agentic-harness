@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from harness_core.driver import ClaudeDriver
-from harness_core.review import build_review_prompt, review_acceptance
+from harness_core.review import build_review_prompt, parse_verdict, review_acceptance
 from harness_core.specs import Spec
 
 _SPEC = Spec(id="S-000", title="dummy", verify=None, body="body",
@@ -109,6 +109,88 @@ class BuildReviewPromptTests(unittest.TestCase):
 
         self.assertIn("GOAL_MARKER", prompt)
         self.assertIn("IMPL_MARKER", prompt)
+
+
+class ParseVerdictTests(unittest.TestCase):
+    def test_plain_pass(self):
+        self.assertTrue(parse_verdict("looks good\nVERDICT: PASS"))
+
+    def test_plain_fail(self):
+        self.assertFalse(parse_verdict("missing X\nVERDICT: FAIL"))
+
+    def test_none_when_no_verdict_line(self):
+        self.assertIsNone(parse_verdict("no verdict here, just notes"))
+
+    def test_none_input_does_not_raise(self):
+        self.assertIsNone(parse_verdict(None))
+
+    def test_empty_string_does_not_raise(self):
+        self.assertIsNone(parse_verdict(""))
+
+    # -- prefix decoration --------------------------------------------------
+
+    def test_bold_prefix(self):
+        self.assertTrue(parse_verdict("**VERDICT: PASS**"))
+
+    def test_heading_prefix(self):
+        self.assertTrue(parse_verdict("## VERDICT: PASS"))
+
+    def test_blockquote_prefix(self):
+        self.assertTrue(parse_verdict("> VERDICT: PASS"))
+
+    def test_unordered_list_prefix(self):
+        self.assertTrue(parse_verdict("- VERDICT: PASS"))
+
+    def test_inline_code_prefix(self):
+        self.assertTrue(parse_verdict("`VERDICT: PASS`"))
+
+    def test_ordered_list_prefix(self):
+        self.assertTrue(parse_verdict("1. VERDICT: PASS"))
+
+    # -- label/value decoration ----------------------------------------------
+
+    def test_bold_label(self):
+        self.assertTrue(parse_verdict("**VERDICT:** PASS"))
+
+    def test_bold_value(self):
+        self.assertTrue(parse_verdict("VERDICT: **PASS**"))
+
+    def test_no_space_before_value(self):
+        self.assertTrue(parse_verdict("VERDICT:PASS"))
+
+    def test_space_before_colon(self):
+        self.assertTrue(parse_verdict("VERDICT : PASS"))
+
+    def test_trailing_punctuation(self):
+        self.assertTrue(parse_verdict("VERDICT: PASS."))
+
+    def test_emoji_between_label_and_value(self):
+        self.assertTrue(parse_verdict("VERDICT: ✅ PASS"))
+
+    def test_passed_word_variant(self):
+        self.assertTrue(parse_verdict("VERDICT: PASSED"))
+
+    def test_failed_word_variant(self):
+        self.assertFalse(parse_verdict("VERDICT: FAILED"))
+
+    def test_arbitrary_combination_of_decorations(self):
+        self.assertTrue(parse_verdict("1. **VERDICT:** ✅ PASSED."))
+
+    # -- non-regression -------------------------------------------------------
+
+    def test_last_verdict_wins(self):
+        self.assertTrue(parse_verdict("VERDICT: FAIL\nmore notes\nVERDICT: PASS"))
+
+    def test_prose_mention_of_verdict_does_not_override_earlier_real_verdict(self):
+        text = "VERDICT: PASS\nThe final verdict: still under discussion.\n"
+        self.assertTrue(parse_verdict(text))
+
+    def test_line_with_both_pass_and_fail_tokens_is_ambiguous(self):
+        self.assertIsNone(parse_verdict("VERDICT: PASS or FAIL, unclear"))
+
+    def test_ambiguous_line_overrides_earlier_real_verdict(self):
+        text = "VERDICT: PASS\nVERDICT: PASS or FAIL, unclear"
+        self.assertIsNone(parse_verdict(text))
 
 
 class ReviewAccessRoleTests(unittest.TestCase):
