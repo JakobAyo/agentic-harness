@@ -33,6 +33,10 @@ STATE_VERSION = 1
 MAX_FAILURE_CHARS = 8000  # how much failing output to feed back to the model
 DEFAULT_AGENT_TIMEOUT = 1800  # seconds per claude agent call (coder/review/commit)
 DEFAULT_GATE_TIMEOUT = 900    # seconds per verification gate command
+DEFAULT_DEBUG = False  # opt-in: run the coder step in an interactive terminal
+# $TERMINAL fallback when unset -- the Debian/Ubuntu alternatives-managed
+# generic terminal alias, present on most Linux desktops.
+DEFAULT_TERMINAL = "x-terminal-emulator"
 
 # Repo root = the directory that contains this package. The committed
 # .env / .env.example live here.
@@ -163,6 +167,10 @@ def env_defaults() -> dict:
         "max_failure_chars": env_int("HARNESS_MAX_FAILURE_CHARS", MAX_FAILURE_CHARS),
         "agent_timeout": env_int("HARNESS_AGENT_TIMEOUT", DEFAULT_AGENT_TIMEOUT),
         "gate_timeout": env_int("HARNESS_GATE_TIMEOUT", DEFAULT_GATE_TIMEOUT),
+        "debug": env_bool("HARNESS_DEBUG", DEFAULT_DEBUG),
+        # $TERMINAL follows the same convention as x-terminal-emulator itself:
+        # unset/empty falls back to the documented default.
+        "terminal": env_str("TERMINAL", DEFAULT_TERMINAL),
         # Telegram mirror: only active when both creds are present (see cli).
         "telegram": env_bool("HARNESS_TELEGRAM", True),
         "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
@@ -195,6 +203,8 @@ class Settings:
     max_failure_chars: int
     agent_timeout: int
     gate_timeout: int
+    debug: bool
+    terminal: str
 
     @property
     def state_path(self) -> Path:

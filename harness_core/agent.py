@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ._subprocess import run_capped
-from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
+from ._subprocess import run_attached, run_capped
+from .config import DEFAULT_AGENT_TIMEOUT, DEFAULT_TERMINAL, MAX_FAILURE_CHARS
 from .specs import Spec
 
 
@@ -99,11 +99,16 @@ def build_prompt(spec: Spec, failure_history: list[dict] | None,
     return "\n".join(parts)
 
 
+_DEBUG_RESULT_NOTE = "ran in debug mode; see the interactive terminal session"
+
+
 def invoke_agent(prompt: str, project_dir: Path, model: str, *,
                  access: str, bin: str, driver, log_path: Path,
                  timeout: int = DEFAULT_AGENT_TIMEOUT,
-                 log_composition: bool = False) -> tuple[bool, str]:
-    """Run the active driver's headless agent. Returns (ok, result_text).
+                 log_composition: bool = False,
+                 debug: bool = False,
+                 terminal: str | None = None) -> tuple[bool, str]:
+    """Run the active driver's agent. Returns (ok, result_text).
 
     `access` is a driver-neutral role ("write" or "read") that the driver
     maps onto whatever its own CLI uses to express it -- e.g. the claude
@@ -111,15 +116,34 @@ def invoke_agent(prompt: str, project_dir: Path, model: str, *,
     one-line prompt-composition summary (total vs. failure-history size) --
     only meaningful for the coder prompt, which is the only one that grows a
     failure-history section.
+
+    When `debug` is true, the driver's *interactive* command is opened in a
+    new terminal (`terminal`, falling back to `DEFAULT_TERMINAL`) instead of
+    being run headlessly and captured; the harness blocks until that session
+    exits and derives (ok, result_text) from its exit code alone.
     """
+    composition_header = f"{_compose_summary(prompt)}\n\n" if log_composition else ""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if debug:
+        interactive_cmd = driver.build_interactive_cmd(prompt, model, access, bin)
+        launch_cmd = [terminal or DEFAULT_TERMINAL, "-e"] + interactive_cmd
+        returncode = run_attached(launch_cmd, cwd=project_dir)
+        ok = returncode == 0
+        log_path.write_text(
+            f"{composition_header}=== DEBUG MODE ===\n"
+            f"interactive command: {' '.join(launch_cmd)}\n\n"
+            f"=== PROMPT ===\n{prompt}\n\n[exit code: {returncode}]\n",
+            encoding="utf-8",
+        )
+        return ok, _DEBUG_RESULT_NOTE
+
     cmd = driver.build_cmd(prompt, model, access, bin)
     returncode, raw, err, timed_out = run_capped(cmd, cwd=project_dir, timeout=timeout)
     if timed_out:
         err += f"\n[HARNESS: agent killed after {timeout}s]"
     ok, result_text = driver.parse_result(returncode, raw, timed_out, timeout)
 
-    composition_header = f"{_compose_summary(prompt)}\n\n" if log_composition else ""
-    log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(
         f"{composition_header}=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{raw}\n\n"
         f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",

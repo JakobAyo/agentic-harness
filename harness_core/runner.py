@@ -76,6 +76,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             settings.project_dir, settings.coding_model, access="write",
             bin=settings.claude_bin, driver=settings.driver, log_path=claude_log,
             timeout=settings.agent_timeout, log_composition=True,
+            debug=settings.debug, terminal=settings.terminal,
         )
         reporter.model_done(ok_agent, time.monotonic() - t0, claude_log)
 

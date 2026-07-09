@@ -100,6 +100,8 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _run_process_spec(self, spec_type: str | None, review_enabled: bool):
@@ -169,6 +171,8 @@ class ReviewPanelOverrideTests(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _run_process_spec(self, review_panel_override: int | None, global_panel: int):
@@ -234,6 +238,8 @@ class StructureGateTests(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _run(self, *, structure_ret=(True, None), structure_enabled=True,
@@ -339,10 +345,13 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
-                           driver, log_path, timeout, log_composition=False):
+                           driver, log_path, timeout, log_composition=False,
+                           debug=False, terminal=None):
         spec_id = re.search(r"## Spec: (\S+)", prompt).group(1)
         (project_dir / f"{spec_id}.txt").write_text(spec_id, encoding="utf-8")
         return True, ""
@@ -553,10 +562,13 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
-                           driver, log_path, timeout, log_composition=False):
+                           driver, log_path, timeout, log_composition=False,
+                           debug=False, terminal=None):
         match = re.search(r"## Spec: (\S+)", prompt)
         if match:
             (project_dir / f"{match.group(1)}.txt").write_text(match.group(1), encoding="utf-8")
@@ -668,6 +680,8 @@ class FeatureMergeBackTests(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _feature_branch_with_commits(self, project_dir: Path) -> str:

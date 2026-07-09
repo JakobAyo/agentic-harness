@@ -83,10 +83,13 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             max_failure_chars=8000,
             agent_timeout=60,
             gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
-                           driver, log_path, timeout, log_composition=False):
+                           driver, log_path, timeout, log_composition=False,
+                           debug=False, terminal=None):
         # Only the coder prompt carries a "## Spec: <id>" marker; the
         # best-effort README prompt built by `docs.py` doesn't, so it's a
         # harmless no-op here -- this test only asserts on the CHANGELOG.

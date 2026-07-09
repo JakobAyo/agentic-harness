@@ -137,5 +137,103 @@ class CompositionLoggingTests(unittest.TestCase):
             self.assertIsNone(_COMPOSITION_RE.search(log_text))
 
 
+class DebugModeInvokeAgentTests(unittest.TestCase):
+    def test_debug_mode_never_calls_run_capped(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_capped") as capped, \
+                 patch("harness_core.agent.run_attached", return_value=0) as attached:
+                invoke_agent(prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            debug=True, terminal="alacritty")
+
+            capped.assert_not_called()
+            attached.assert_called_once()
+
+    def test_spawn_command_uses_the_terminal_and_the_interactive_cmd(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_attached", return_value=0) as attached:
+                invoke_agent(prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            debug=True, terminal="alacritty")
+
+            launch_cmd = attached.call_args.args[0]
+            self.assertEqual(launch_cmd[0], "alacritty")
+            self.assertEqual(launch_cmd[1], "-e")
+            self.assertIn(prompt, launch_cmd)
+            self.assertNotIn("-p", launch_cmd)
+            self.assertEqual(attached.call_args.kwargs["cwd"], Path(tmp))
+
+    def test_unset_terminal_falls_back_to_the_documented_default(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_attached", return_value=0) as attached:
+                invoke_agent(prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            debug=True, terminal=None)
+
+            launch_cmd = attached.call_args.args[0]
+            self.assertEqual(launch_cmd[0], "x-terminal-emulator")
+
+    def test_ok_and_result_are_derived_from_the_exit_code_alone(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_attached", return_value=0):
+                ok, result_text = invoke_agent(
+                    prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                    bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                    debug=True, terminal="alacritty")
+
+            self.assertTrue(ok)
+            self.assertIn("debug mode", result_text)
+
+    def test_nonzero_exit_code_is_a_failure(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_attached", return_value=1):
+                ok, _ = invoke_agent(
+                    prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                    bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                    debug=True, terminal="alacritty")
+
+            self.assertFalse(ok)
+
+    def test_log_records_debug_mode_the_launched_command_and_exit_code(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_attached", return_value=1):
+                invoke_agent(prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            debug=True, terminal="alacritty")
+
+            log_text = log_path.read_text(encoding="utf-8")
+            self.assertIn("DEBUG MODE", log_text)
+            self.assertIn("alacritty", log_text)
+            self.assertIn(prompt, log_text)
+            self.assertIn("[exit code: 1]", log_text)
+
+    def test_non_debug_path_is_unchanged_when_debug_is_falsy(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_capped", side_effect=_fake_run_capped) as capped, \
+                 patch("harness_core.agent.run_attached") as attached:
+                ok, result_text = invoke_agent(
+                    prompt, Path(tmp), "claude-sonnet-4-6", access="write",
+                    bin="claude", driver=ClaudeDriver(), log_path=log_path)
+
+            capped.assert_called_once()
+            attached.assert_not_called()
+            self.assertTrue(ok)
+            self.assertEqual(result_text, "ok")
+
+
 if __name__ == "__main__":
     unittest.main()

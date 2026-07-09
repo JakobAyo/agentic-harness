@@ -18,3 +18,10 @@ def run_capped(cmd, *, cwd: Path, timeout: int, env: dict | None = None,
         return proc.returncode, proc.stdout or "", proc.stderr or "", False
     except subprocess.TimeoutExpired as e:
         return 124, e.stdout or "", e.stderr or "", True
+
+
+def run_attached(cmd, *, cwd: Path) -> int:
+    """Run `cmd` with its stdio attached to the real terminal (no capture)
+    and block for the exit code -- used by debug mode to wait on an
+    interactive terminal session the developer is typing into."""
+    return subprocess.run(cmd, cwd=str(cwd)).returncode

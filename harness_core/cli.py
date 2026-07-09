@@ -66,6 +66,12 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--gate-timeout", type=int, default=defaults["gate_timeout"],
                     help="Hard cap (seconds) per verification gate; a hung gate is "
                          "killed (HARNESS_GATE_TIMEOUT).")
+    ap.add_argument("--debug", action="store_true", default=defaults["debug"],
+                    help="Run the coder agent step in an interactive terminal seeded "
+                         "with the same prompt, instead of headless (or set "
+                         "HARNESS_DEBUG=1). The harness blocks until that terminal "
+                         "session exits. Uses $TERMINAL, falling back to "
+                         "x-terminal-emulator.")
     ap.add_argument("--allow-dirty", action="store_true",
                     help="Run even if the project's git tree has uncommitted changes "
                          "(otherwise the harness refuses, since the first spec's commit "
@@ -114,6 +120,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
     ap.add_argument("--list", action="store_true", help="List specs + state and exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Show what would run (no model calls) and exit.")
+    # No CLI flag for the terminal emulator itself -- it's resolved from
+    # $TERMINAL (config.env_defaults) -- but it still flows through the
+    # Namespace like every other setting.
+    ap.set_defaults(terminal=defaults["terminal"])
     return ap
 
 
@@ -157,6 +167,8 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         max_failure_chars=args.max_failure_chars,
         agent_timeout=args.agent_timeout,
         gate_timeout=args.gate_timeout,
+        debug=args.debug,
+        terminal=args.terminal,
     )
 
 

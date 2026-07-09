@@ -88,6 +88,34 @@ class ToolAllowlistDefaultsTests(unittest.TestCase):
         self.assertEqual(defaults["coder_tools"], "read,bash,edit")
 
 
+class DebugModeTests(unittest.TestCase):
+    def test_defaults_to_off(self):
+        with patch.dict("os.environ", {}, clear=True):
+            defaults = env_defaults()
+
+        self.assertFalse(defaults["debug"])
+
+    def test_harness_debug_env_var_turns_it_on(self):
+        with patch.dict("os.environ", {"HARNESS_DEBUG": "1"}, clear=True):
+            defaults = env_defaults()
+
+        self.assertTrue(defaults["debug"])
+
+
+class TerminalResolutionTests(unittest.TestCase):
+    def test_terminal_env_var_set_is_used_verbatim(self):
+        with patch.dict("os.environ", {"TERMINAL": "alacritty"}, clear=True):
+            defaults = env_defaults()
+
+        self.assertEqual(defaults["terminal"], "alacritty")
+
+    def test_terminal_env_var_unset_falls_back_to_the_documented_default(self):
+        with patch.dict("os.environ", {}, clear=True):
+            defaults = env_defaults()
+
+        self.assertEqual(defaults["terminal"], "x-terminal-emulator")
+
+
 class UnknownDriverTests(unittest.TestCase):
     def test_unknown_harness_driver_fails_fast(self):
         with patch.dict("os.environ", {"HARNESS_DRIVER": "bogus"}, clear=True):
