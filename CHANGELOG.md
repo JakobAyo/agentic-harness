@@ -6,6 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- S-007: Document the review_panel frontmatter key and size it by complexity in create-specs
+
 ## [0.6.0] - 2026-07-07
 
 ### Added
