@@ -100,7 +100,8 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
         return True, ""
 
     def _fake_git_commit(self, project_dir, message, spec_id, model="model",
-                         bin="claude", driver=None, log_path=None, timeout=60):
+                         bin="claude", driver=None, log_path=None, timeout=60,
+                         debug=False, terminal=None):
         _run_git(project_dir, "add", "-A")
         r = _run_git(project_dir, "commit", "-q", "-m", message)
         if r.returncode != 0:

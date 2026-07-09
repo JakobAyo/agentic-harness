@@ -392,5 +392,36 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
         self.assertEqual([v.passed for v in verdicts], [True, False, True])
 
 
+class DebugModeReviewTests(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def test_single_reviewer_debug_uses_interactive_path(self):
+        """With debug=True and panel_size=1, run_attached is called, run_capped is not."""
+        with patch("harness_core.agent.run_capped") as capped, \
+             patch("harness_core.agent.run_attached", return_value=0) as attached:
+            review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=1, debug=True, terminal="test-terminal",
+            )
+        capped.assert_not_called()
+        attached.assert_called_once()
+
+    def test_panel_reviewers_each_open_their_own_terminal(self):
+        """With debug=True and panel_size=2, each reviewer opens its own terminal."""
+        with patch("harness_core.agent.run_capped") as capped, \
+             patch("harness_core.agent.run_attached", return_value=0) as attached:
+            review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=2, debug=True, terminal="test-terminal",
+            )
+        capped.assert_not_called()
+        self.assertEqual(attached.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

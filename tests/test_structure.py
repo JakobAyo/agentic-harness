@@ -332,6 +332,20 @@ class ReviewStructureTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("did not emit a clear VERDICT", feedback)
 
+    def test_debug_mode_uses_interactive_path_not_headless(self):
+        """With debug=True the structure reviewer calls run_attached, not run_capped."""
+        with patch("harness_core.structure.changed_paths",
+                   return_value={"src/a.ts": "M", "extra.ts": "A"}), \
+             patch("harness_core.agent.run_capped") as capped, \
+             patch("harness_core.agent.run_attached", return_value=0) as attached:
+            review_structure(
+                self._spec(self.body), Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                debug=True, terminal="test-terminal",
+            )
+        capped.assert_not_called()
+        attached.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -147,7 +147,9 @@ def parse_verdict(text: str) -> bool | None:
 
 def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
                          bin: str, driver, log_path: Path,
-                         timeout: int, lens: str | None) -> tuple[bool, str | None]:
+                         timeout: int, lens: str | None,
+                         debug: bool = False,
+                         terminal: str | None = None) -> tuple[bool, str | None]:
     """Run one reviewer. Returns (met, feedback), feedback untruncated.
 
     A reviewer that errors out or omits a clear verdict is treated as "not
@@ -157,6 +159,7 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     ok, result_text = invoke_agent(
         build_review_prompt(spec, lens), project_dir, model,
         access="read", bin=bin, driver=driver, log_path=log_path, timeout=timeout,
+        debug=debug, terminal=terminal,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:
@@ -181,6 +184,8 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
                       max_chars: int = MAX_FAILURE_CHARS,
                       timeout: int = DEFAULT_AGENT_TIMEOUT,
                       panel_size: int = 1,
+                      debug: bool = False,
+                      terminal: str | None = None,
                       ) -> tuple[bool, str | None, list[ReviewerVerdict]]:
     """Run the acceptance reviewer(s). Returns (met, feedback, verdicts).
 
@@ -204,7 +209,7 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
         rlog = log_path if panel_size == 1 else _panel_log_path(log_path, i)
         try:
             ok, fb = _run_single_reviewer(spec, project_dir, model, bin, driver,
-                                          rlog, timeout, lens)
+                                          rlog, timeout, lens, debug, terminal)
         except Exception as exc:
             ok, fb = False, f"(reviewer raised an unexpected exception: {exc})"
         return ok, fb, _lens_label(lens) if lens else None, rlog

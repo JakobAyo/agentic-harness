@@ -52,7 +52,9 @@ def update_changelog(project_dir: Path, specs: list[Spec]) -> None:
 def update_readme_best_effort(project_dir: Path, specs: list[Spec],
                               coding_model: str, bin: str, driver,
                               log_path: Path,
-                              timeout: int = DEFAULT_AGENT_TIMEOUT) -> None:
+                              timeout: int = DEFAULT_AGENT_TIMEOUT,
+                              debug: bool = False,
+                              terminal: str | None = None) -> None:
     """One best-effort agent attempt to bring README.md up to date.
 
     Deciding whether a feature is documentation-relevant needs judgment, so
@@ -77,4 +79,5 @@ def update_readme_best_effort(project_dir: Path, specs: list[Spec],
         "- Do NOT run git commands; the harness handles commits."
     )
     invoke_agent(prompt, project_dir, coding_model, access="write",
-                bin=bin, driver=driver, log_path=log_path, timeout=timeout)
+                bin=bin, driver=driver, log_path=log_path, timeout=timeout,
+                debug=debug, terminal=terminal)

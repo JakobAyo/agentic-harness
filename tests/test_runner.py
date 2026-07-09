@@ -199,12 +199,14 @@ class ReviewPanelOverrideTests(unittest.TestCase):
 
     def test_spec_override_wins_over_global_panel(self):
         review_mock = self._run_process_spec(review_panel_override=3, global_panel=1)
-        panel_arg = review_mock.call_args[0][-1]
+        # panel_size is the 9th positional arg (index 8): spec, project_dir,
+        # model, bin, driver, log, max_chars, timeout, panel_size, debug, terminal
+        panel_arg = review_mock.call_args[0][8]
         self.assertEqual(panel_arg, 3)
 
     def test_spec_without_override_falls_back_to_global_panel(self):
         review_mock = self._run_process_spec(review_panel_override=None, global_panel=1)
-        panel_arg = review_mock.call_args[0][-1]
+        panel_arg = review_mock.call_args[0][8]
         self.assertEqual(panel_arg, 1)
 
 
@@ -357,7 +359,8 @@ class FeatureBranchGroupingTests(unittest.TestCase):
         return True, ""
 
     def _fake_git_commit(self, project_dir, message, spec_id, model="model",
-                         bin="claude", driver=None, log_path=None, timeout=60):
+                         bin="claude", driver=None, log_path=None, timeout=60,
+                         debug=False, terminal=None):
         _run_git(project_dir, "add", "-A")
         _run_git(project_dir, "commit", "-q", "-m", message)
         return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
@@ -575,7 +578,8 @@ class FeatureCompletionDocsTests(unittest.TestCase):
         return True, ""
 
     def _fake_git_commit(self, project_dir, message, spec_id, model="model",
-                         bin="claude", driver=None, log_path=None, timeout=60):
+                         bin="claude", driver=None, log_path=None, timeout=60,
+                         debug=False, terminal=None):
         _run_git(project_dir, "add", "-A")
         r = _run_git(project_dir, "commit", "-q", "-m", message)
         if r.returncode != 0:
@@ -756,6 +760,178 @@ class FeatureMergeBackTests(unittest.TestCase):
             warning = reporter.warn.call_args[0][0]
             self.assertIn("git merge --no-ff feature/x", warning)
             self.assertIn(base_branch, warning)
+
+
+class DebugModeSettingsFlowThroughTests(unittest.TestCase):
+    """settings.debug and settings.terminal are forwarded to every agent call
+    site in process_spec() and _finish_feature_group() (spec S-009)."""
+
+    _FILES_BODY = "## Files\n\n```text\nsrc/a.ts        -- MODIFY\n```\n"
+
+    def _make_settings(self, state_dir: Path, debug: bool = True,
+                       terminal: str = "test-terminal") -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=Path("/tmp/project"),
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=True,
+            review_panel=1,
+            structure_gate_enabled=True,
+            max_attempts=1,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=debug,
+            terminal=terminal,
+        )
+
+    def test_debug_and_terminal_forwarded_to_review_structure(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"],
+                body=self._FILES_BODY,
+                path=state_dir / "S-1.md", content_hash="hash",
+            )
+            settings = self._make_settings(state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=True), \
+                 patch.object(runner, "has_enforceable_structure", return_value=True), \
+                 patch.object(runner, "review_structure",
+                               return_value=(True, None)) as struct_mock, \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, None, [])), \
+                 patch.object(runner, "git_commit", return_value=None):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            # Call: review_structure(spec, project_dir, model, bin, driver,
+            #                        log, max_chars, timeout, debug, terminal)
+            args = struct_mock.call_args[0]
+            self.assertEqual(args[8], True)           # debug
+            self.assertEqual(args[9], "test-terminal")  # terminal
+
+    def test_debug_and_terminal_forwarded_to_review_acceptance(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "S-1.md", content_hash="hash",
+            )
+            settings = self._make_settings(state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False), \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, None, [])) as review_mock, \
+                 patch.object(runner, "git_commit", return_value=None):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            # Call: review_acceptance(spec, project_dir, model, bin, driver,
+            #                         log, max_chars, timeout, panel, debug, terminal)
+            args = review_mock.call_args[0]
+            self.assertEqual(args[9], True)            # debug
+            self.assertEqual(args[10], "test-terminal") # terminal
+
+    def test_debug_and_terminal_forwarded_to_git_commit_in_process_spec(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "S-1.md", content_hash="hash",
+            )
+            settings = self._make_settings(state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=True), \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, None, [])), \
+                 patch.object(runner, "git_commit",
+                               return_value="abc123") as commit_mock:
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            # Call: git_commit(project_dir, message, spec_id, model, bin,
+            #                  driver, log, timeout, debug, terminal)
+            args = commit_mock.call_args[0]
+            self.assertEqual(args[8], True)            # debug
+            self.assertEqual(args[9], "test-terminal") # terminal
+
+    def test_debug_and_terminal_forwarded_to_update_readme_and_docs_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = Settings(
+                specs=Path("/tmp/specs"),
+                project_dir=project_dir,
+                state_dir=state_dir,
+                logs_root=state_dir / "logs",
+                model="review-model",
+                coding_model="coding-model",
+                review_enabled=False,
+                review_panel=1,
+                structure_gate_enabled=False,
+                max_attempts=1,
+                driver=ClaudeDriver(),
+                claude_bin="claude",
+                package_manager="auto",
+                stack="auto",
+                min_coverage=0,
+                verify_override=["true"],
+                max_failure_chars=8000,
+                agent_timeout=60,
+                gate_timeout=60,
+                debug=True,
+                terminal="test-terminal",
+            )
+
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
+                     branch="feature/a"),
+            ]
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None) as commit_mock, \
+                 patch.object(runner, "update_readme_best_effort") as readme_mock, \
+                 patch.object(runner, "merge_branch", return_value="abc123"):
+                runner.run_specs(specs, state, settings, reporter)
+
+            # update_readme_best_effort must receive debug=True and terminal="test-terminal".
+            readme_args = list(readme_mock.call_args[0]) + list(readme_mock.call_args[1].values())
+            self.assertIn(True, readme_args)
+            self.assertIn("test-terminal", readme_args)
+
+            # The docs git_commit (inside _finish_feature_group) must also receive them.
+            docs_commit_calls = commit_mock.call_args_list
+            self.assertTrue(len(docs_commit_calls) >= 1)
+            last_commit_args = (list(docs_commit_calls[-1][0])
+                                + list(docs_commit_calls[-1][1].values()))
+            self.assertIn(True, last_commit_args)
+            self.assertIn("test-terminal", last_commit_args)
 
 
 if __name__ == "__main__":
