@@ -7,7 +7,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
-- S-007: Document the review_panel frontmatter key and size it by complexity in create-specs
+- S-007: Cross-link review_panel sizing guidance across README, .env.example, the create-specs skill, and TEMPLATE.md, and add odd-size tie-breaking advice
 
 ## [0.6.0] - 2026-07-07
 
