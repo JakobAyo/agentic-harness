@@ -365,5 +365,98 @@ class ReviewStructureTests(unittest.TestCase):
         attached.assert_called_once()
 
 
+class StructureDebugConfirmPromptTests(unittest.TestCase):
+    """Spec S-012: the structure gate honours the same opt-in debug-confirm
+    prompt as the acceptance reviewer."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.structure.log"
+        self.log_path.write_text("", encoding="utf-8")
+        self.body = _body_with_files(
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── b.ts        -- ADD\n"
+        )
+        self.spec = Spec(id="S-9", title="t", verify=None, body=self.body,
+                         path=Path("/tmp/S-9.md"), content_hash="h")
+        self.changeset = {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"}
+
+    def _run(self, result_text="hmm, forgot to vote", debug=True, debug_confirm=True):
+        with patch("harness_core.structure.changed_paths", return_value=self.changeset), \
+             patch("harness_core.structure.invoke_agent",
+                   return_value=(True, result_text)):
+            return review_structure(
+                self.spec, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                debug=debug, debug_confirm=debug_confirm,
+            )
+
+    def test_setting_off_never_prompts_and_stays_not_followed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, verdict = self._run(debug_confirm=False)
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+        self.assertIsNone(verdict)
+
+    def test_stdin_not_a_tty_never_prompts(self):
+        with patch("sys.stdin.isatty", return_value=False), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(debug_confirm=True)
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+
+    def test_yes_answer_turns_a_missing_verdict_into_followed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="y"):
+            ok, feedback, _ = self._run()
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        self.assertIn("developer confirmed PASS", self.log_path.read_text())
+
+    def test_no_answer_leaves_it_not_followed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="n"):
+            ok, feedback, _ = self._run()
+        self.assertFalse(ok)
+        self.assertIn("developer confirmed FAIL", feedback)
+
+    def test_unrecognised_input_reprompts_instead_of_passing(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=["nope", "?", "y"]) as mock_input:
+            ok, _, _ = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(mock_input.call_count, 3)
+
+    def test_end_of_input_counts_as_not_met(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=EOFError):
+            ok, _, verdict = self._run()
+        self.assertFalse(ok)
+        self.assertIsNone(verdict)
+
+    def test_explicit_fail_is_never_prompted(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(result_text="bad\nVERDICT: FAIL")
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+
+    def test_prompt_names_the_spec_and_the_structure_reviewer(self):
+        captured = {}
+
+        def fake_input(prompt):
+            captured["prompt"] = prompt
+            return "y"
+
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=fake_input):
+            self._run()
+        self.assertIn(self.spec.id, captured["prompt"])
+        self.assertIn("structure reviewer", captured["prompt"])
+
+
 if __name__ == "__main__":
     unittest.main()

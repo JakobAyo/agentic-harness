@@ -105,7 +105,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 spec, settings.project_dir, settings.review_model,
                 settings.claude_bin, settings.driver, slog,
                 settings.max_failure_chars, settings.agent_timeout,
-                settings.debug, settings.terminal,
+                settings.debug, settings.terminal, settings.debug_confirm,
             )
             reporter.structure_result(structure_ok, time.monotonic() - t0, slog,
                                       structure_verdict)
@@ -133,7 +133,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 spec, settings.project_dir, settings.review_model,
                 settings.claude_bin, settings.driver, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
-                panel, settings.debug, settings.terminal,
+                panel, settings.debug, settings.terminal, settings.debug_confirm,
             )
             elapsed = time.monotonic() - t0
             reporter.review_panel(verdicts)

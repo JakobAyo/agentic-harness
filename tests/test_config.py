@@ -116,6 +116,26 @@ class TerminalResolutionTests(unittest.TestCase):
         self.assertEqual(defaults["terminal"], "x-terminal-emulator")
 
 
+class DebugConfirmModeTests(unittest.TestCase):
+    def test_defaults_to_off(self):
+        with patch.dict("os.environ", {}, clear=True):
+            defaults = env_defaults()
+
+        self.assertFalse(defaults["debug_confirm"])
+
+    def test_harness_debug_confirm_env_var_turns_it_on(self):
+        with patch.dict("os.environ", {"HARNESS_DEBUG_CONFIRM": "1"}, clear=True):
+            defaults = env_defaults()
+
+        self.assertTrue(defaults["debug_confirm"])
+
+    def test_harness_debug_confirm_env_var_off_values_stay_off(self):
+        for off in ("0", "false", "no", "off"):
+            with patch.dict("os.environ", {"HARNESS_DEBUG_CONFIRM": off}, clear=True):
+                defaults = env_defaults()
+            self.assertFalse(defaults["debug_confirm"], f"{off!r} should mean off")
+
+
 class UnknownDriverTests(unittest.TestCase):
     def test_unknown_harness_driver_fails_fast(self):
         with patch.dict("os.environ", {"HARNESS_DRIVER": "bogus"}, clear=True):
