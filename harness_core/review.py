@@ -44,6 +44,7 @@ class ReviewerVerdict(NamedTuple):
     lens: str | None
     passed: bool
     log_path: Path
+    verdict: bool | None
 
 # Distinct lenses for a multi-reviewer panel (see review_acceptance's
 # panel_size). Each steers a reviewer toward one class of problem, so a panel
@@ -149,12 +150,17 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
                          bin: str, driver, log_path: Path,
                          timeout: int, lens: str | None,
                          debug: bool = False,
-                         terminal: str | None = None) -> tuple[bool, str | None]:
-    """Run one reviewer. Returns (met, feedback), feedback untruncated.
+                         terminal: str | None = None,
+                         ) -> tuple[bool, str | None, bool | None]:
+    """Run one reviewer. Returns (met, feedback, verdict), feedback untruncated.
 
     A reviewer that errors out or omits a clear verdict is treated as "not
     met" -- the conservative choice keeps a spec from passing on an
-    ambiguous review.
+    ambiguous review. ``verdict`` is the raw three-state result of
+    :func:`parse_verdict` (True/False/None), carried alongside ``met`` so a
+    caller can report "no usable verdict emitted" distinctly from a genuine
+    FAIL -- an errored agent also parses to None, since it left no VERDICT
+    line either.
     """
     ok, result_text = invoke_agent(
         build_review_prompt(spec, lens), project_dir, model,
@@ -163,7 +169,7 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:
-        return True, None
+        return True, None, verdict
 
     feedback = (result_text or "").strip()
     if not ok:
@@ -172,7 +178,7 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     elif verdict is None:
         feedback = ("(the reviewer did not emit a clear VERDICT line; treating "
                     "the spec as not yet accepted)\n\n" + feedback)
-    return False, feedback
+    return False, feedback, verdict
 
 
 def _panel_log_path(log_path: Path, index: int) -> Path:
@@ -204,15 +210,16 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     """
     panel_size = max(1, panel_size)
 
-    def _task(i: int) -> tuple[bool, str | None, str | None, Path]:
+    def _task(i: int) -> tuple[bool, str | None, str | None, Path, bool | None]:
         lens = LENSES[i % len(LENSES)] if panel_size > 1 else None
         rlog = log_path if panel_size == 1 else _panel_log_path(log_path, i)
         try:
-            ok, fb = _run_single_reviewer(spec, project_dir, model, bin, driver,
-                                          rlog, timeout, lens, debug, terminal)
+            ok, fb, verdict = _run_single_reviewer(spec, project_dir, model, bin,
+                                                    driver, rlog, timeout, lens,
+                                                    debug, terminal)
         except Exception as exc:
-            ok, fb = False, f"(reviewer raised an unexpected exception: {exc})"
-        return ok, fb, _lens_label(lens) if lens else None, rlog
+            ok, fb, verdict = False, f"(reviewer raised an unexpected exception: {exc})", None
+        return ok, fb, _lens_label(lens) if lens else None, rlog, verdict
 
     with ThreadPoolExecutor(max_workers=panel_size) as executor:
         futures = [executor.submit(_task, i) for i in range(panel_size)]
@@ -221,8 +228,9 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     verdicts: list[ReviewerVerdict] = []
     feedbacks: list[str | None] = []
     for fut in futures:
-        ok, fb, lens_label, rlog = fut.result()
-        verdicts.append(ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog))
+        ok, fb, lens_label, rlog, verdict = fut.result()
+        verdicts.append(ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog,
+                                        verdict=verdict))
         feedbacks.append(fb)
 
     passes = sum(1 for v in verdicts if v.passed)

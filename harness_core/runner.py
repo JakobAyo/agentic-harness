@@ -101,13 +101,14 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             slog = log_base / f"attempt-{attempt}.structure.log"
             reporter.structure_start(settings.review_model)
             t0 = time.monotonic()
-            structure_ok, findings = review_structure(
+            structure_ok, findings, structure_verdict = review_structure(
                 spec, settings.project_dir, settings.review_model,
                 settings.claude_bin, settings.driver, slog,
                 settings.max_failure_chars, settings.agent_timeout,
                 settings.debug, settings.terminal,
             )
-            reporter.structure_result(structure_ok, time.monotonic() - t0, slog)
+            reporter.structure_result(structure_ok, time.monotonic() - t0, slog,
+                                      structure_verdict)
             if not structure_ok:
                 verify_ok = False
                 failure_report = (

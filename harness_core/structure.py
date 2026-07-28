@@ -306,22 +306,28 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
                      max_chars: int = MAX_FAILURE_CHARS,
                      timeout: int = DEFAULT_AGENT_TIMEOUT,
                      debug: bool = False,
-                     terminal: str | None = None) -> tuple[bool, str | None]:
-    """Run the structure gate. Returns ``(followed, feedback)``.
+                     terminal: str | None = None,
+                     ) -> tuple[bool, str | None, bool | None]:
+    """Run the structure gate. Returns ``(followed, feedback, verdict)``.
 
-    ``(True, None)`` when there is nothing to enforce, when the deterministic
-    check is clean (no agent spent), or when the reviewer returns PASS.
-    Otherwise ``(False, feedback)`` where feedback is the evidence plus the
-    reviewer's findings, truncated to the feedback budget and ready to feed
-    back to the coder.
+    ``(True, None, True)`` when there is nothing to enforce, when the
+    deterministic check is clean (no agent spent), or when the reviewer
+    returns PASS. Otherwise ``(False, feedback, verdict)`` where feedback is
+    the evidence plus the reviewer's findings, truncated to the feedback
+    budget and ready to feed back to the coder.
+
+    ``verdict`` is the raw three-state result of :func:`parse_verdict`
+    (True/False/None), carried alongside ``followed`` so a caller can report
+    "no usable verdict emitted" distinctly from a genuine FAIL -- an errored
+    agent also parses to None, since it left no VERDICT line either.
     """
     section = parse_files_section(spec.body)
     if section is None or not section.tagged:
-        return True, None  # nothing declared to enforce
+        return True, None, True  # nothing declared to enforce
 
     report = compare(section, changed_paths(project_dir))
     if report.clean:
-        return True, None  # deterministic pass -- no agent needed
+        return True, None, True  # deterministic pass -- no agent needed
 
     ok, result_text = invoke_agent(
         build_structure_prompt(spec, report), project_dir, model,
@@ -330,7 +336,7 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:
-        return True, None
+        return True, None, verdict
 
     evidence = _render_report(report)
     findings = (result_text or "").strip()
@@ -341,4 +347,4 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
         findings = ("(the structure reviewer did not emit a clear VERDICT line; "
                     "treating the structure as not yet followed)\n\n" + findings)
     feedback = f"{evidence}\n\n{findings}"
-    return False, feedback[-max_chars:]
+    return False, feedback[-max_chars:], verdict

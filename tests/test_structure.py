@@ -287,37 +287,41 @@ class ReviewStructureTests(unittest.TestCase):
         changed = MagicMock()
         with patch("harness_core.structure.changed_paths", changed), \
              patch("harness_core.agent.run_capped") as capped:
-            ok, feedback = review_structure(
+            ok, feedback, verdict = review_structure(
                 self._spec("## Goal\n\nno files here\n"), Path("/tmp/project"),
                 "claude-opus-4-8", "claude", ClaudeDriver(),
                 self.log_path,
             )
         self.assertTrue(ok)
         self.assertIsNone(feedback)
+        self.assertTrue(verdict)
         changed.assert_not_called()  # never even diffed
         capped.assert_not_called()   # never spent an agent
 
     def test_clean_changeset_passes_deterministically_without_an_agent(self):
-        (ok, feedback), capped = self._run({"src/a.ts": "M", "src/b.ts": "A"})
+        (ok, feedback, verdict), capped = self._run({"src/a.ts": "M", "src/b.ts": "A"})
         self.assertTrue(ok)
         self.assertIsNone(feedback)
+        self.assertTrue(verdict)
         capped.assert_not_called()  # free pass -- the diff already matched
 
     def test_discrepancy_then_agent_pass(self):
-        (ok, feedback), capped = self._run(
+        (ok, feedback, verdict), capped = self._run(
             {"src/a.ts": "M", "src/b.ts": "A", "extra.ts": "A"},
             agent_verdict=(True, "the extra file is a benign helper\nVERDICT: PASS"),
         )
         self.assertTrue(ok)
         self.assertIsNone(feedback)
+        self.assertTrue(verdict)
         capped.assert_called_once()  # the agent was consulted
 
     def test_discrepancy_then_agent_fail_returns_evidence_and_findings(self):
-        (ok, feedback), _ = self._run(
+        (ok, feedback, verdict), _ = self._run(
             {"src/a.ts": "A", "dup/a.ts": "A"},  # a.ts duplicated, not modified
             agent_verdict=(True, "a.ts was duplicated under dup/\nVERDICT: FAIL"),
         )
         self.assertFalse(ok)
+        self.assertFalse(verdict)
         # Deterministic evidence is included for the coder...
         self.assertIn("src/a.ts", feedback)
         self.assertIn("src/b.ts", feedback)  # untouched ADD target
@@ -325,12 +329,26 @@ class ReviewStructureTests(unittest.TestCase):
         self.assertIn("duplicated", feedback)
 
     def test_agent_without_a_verdict_line_is_treated_as_not_followed(self):
-        (ok, feedback), _ = self._run(
+        (ok, feedback, verdict), _ = self._run(
             {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"},
             agent_verdict=(True, "hmm, I am not sure and forgot to vote"),
         )
         self.assertFalse(ok)
+        self.assertIsNone(verdict)
         self.assertIn("did not emit a clear VERDICT", feedback)
+
+    def test_errored_agent_also_carries_a_none_verdict(self):
+        # An agent that errors out leaves no VERDICT line either, so it
+        # collapses into the same "no usable verdict" state as an ambiguous
+        # response -- the caller cannot tell a broken output channel from a
+        # reviewer that simply forgot to vote, and shouldn't have to.
+        (ok, feedback, verdict), _ = self._run(
+            {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"},
+            agent_verdict=(False, "boom, the reviewer agent crashed"),
+        )
+        self.assertFalse(ok)
+        self.assertIsNone(verdict)
+        self.assertIn("reviewer agent itself errored", feedback)
 
     def test_debug_mode_uses_interactive_path_not_headless(self):
         """With debug=True the structure reviewer calls run_attached, not run_capped."""

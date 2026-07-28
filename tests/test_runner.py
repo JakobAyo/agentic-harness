@@ -244,7 +244,7 @@ class StructureGateTests(unittest.TestCase):
             terminal="x-terminal-emulator",
         )
 
-    def _run(self, *, structure_ret=(True, None), structure_enabled=True,
+    def _run(self, *, structure_ret=(True, None, True), structure_enabled=True,
              review_enabled=True, has_structure=True, body=None, spec_type=None):
         with tempfile.TemporaryDirectory() as d:
             state_dir = Path(d)
@@ -271,14 +271,14 @@ class StructureGateTests(unittest.TestCase):
             return status, struct_mock, review_mock
 
     def test_structure_pass_lets_the_acceptance_review_run(self):
-        status, struct_mock, review_mock = self._run(structure_ret=(True, None))
+        status, struct_mock, review_mock = self._run(structure_ret=(True, None, True))
         self.assertEqual(status, "passed")
         struct_mock.assert_called_once()
         review_mock.assert_called_once()
 
     def test_structure_fail_short_circuits_the_acceptance_review(self):
         status, struct_mock, review_mock = self._run(
-            structure_ret=(False, "duplicated a.ts"))
+            structure_ret=(False, "duplicated a.ts", False))
         self.assertEqual(status, "failed")
         struct_mock.assert_called_once()
         review_mock.assert_not_called()
@@ -811,7 +811,7 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
                  patch.object(runner, "is_git_repo", return_value=True), \
                  patch.object(runner, "has_enforceable_structure", return_value=True), \
                  patch.object(runner, "review_structure",
-                               return_value=(True, None)) as struct_mock, \
+                               return_value=(True, None, True)) as struct_mock, \
                  patch.object(runner, "review_acceptance",
                                return_value=(True, None, [])), \
                  patch.object(runner, "git_commit", return_value=None):

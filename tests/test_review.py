@@ -323,6 +323,27 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertIsNone(verdicts[0].lens)
         self.assertEqual(verdicts[0].log_path, self.log_path)
 
+    def test_verdict_field_carries_the_raw_three_state_result(self):
+        # PASS and a genuine FAIL both carry their parsed verdict through...
+        _, _, verdicts = self._run([
+            (True, "ok\nVERDICT: PASS"),
+            (True, "bad\nVERDICT: FAIL"),
+            (True, "ok\nVERDICT: PASS"),
+        ], panel_size=3)
+        self.assertEqual([v.verdict for v in verdicts], [True, False, True])
+
+    def test_no_usable_verdict_is_distinct_from_a_genuine_fail(self):
+        # ...but a reviewer that never emits a VERDICT line -- whether it
+        # errored or just forgot to vote -- carries verdict=None, distinct
+        # from `passed=False`, which both cases also set.
+        _, _, verdicts = self._run([
+            (True, "unique-fail-A\nVERDICT: FAIL"),
+            (False, "boom, no verdict line"),
+            (True, "rambling notes, no verdict either"),
+        ], panel_size=3)
+        self.assertEqual([v.passed for v in verdicts], [False, False, False])
+        self.assertEqual([v.verdict for v in verdicts], [False, None, None])
+
 
 class ReviewPanelConcurrencyTests(unittest.TestCase):
     """Verify that a panel's reviewers run concurrently and results stay ordered."""
