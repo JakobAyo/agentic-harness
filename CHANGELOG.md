@@ -7,6 +7,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- S-010: Capture the interactive debug session so the harness sees agent output
+- S-011: Report a missing reviewer verdict distinctly from a reviewer FAIL
+- S-012: Add an opt-in prompt to confirm a debug step that emitted no verdict
 - S-007: Cross-link review_panel sizing guidance across README, .env.example, the create-specs skill, and TEMPLATE.md, and add odd-size tie-breaking advice
 
 ## [0.6.0] - 2026-07-07

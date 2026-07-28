@@ -85,6 +85,7 @@ class FeatureBranchWorkflowEndToEndTest(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,

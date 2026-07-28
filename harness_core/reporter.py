@@ -182,20 +182,26 @@ class Reporter:
         self._w(line)
 
     def review_panel(self, verdicts) -> None:
-        """Per-lens ✓/✗ lines for a multi-reviewer panel, nested under the
+        """Per-lens ✓/✗/! lines for a multi-reviewer panel, nested under the
         review header. No-op for a lone reviewer (nothing with a distinct lens
-        to break down); failing lenses point at their own reviewer log.
+        to break down); failing lenses point at their own reviewer log. A lens
+        whose reviewer emitted no usable VERDICT line is called out
+        distinctly (!) from one that genuinely returned FAIL (✗).
         """
         lensed = [v for v in verdicts if v.lens]
         if len(lensed) < 2:
             return
+        arrow = self._glyph("→", "->")
         for v in lensed:
             if v.passed:
                 mark = self._c(self._glyph("✓", "ok"), "green")
                 self._w(f"       {mark} {v.lens}")
+            elif v.verdict is None:
+                mark = self._c(self._glyph("!", "!"), "yellow")
+                label = self._c(f"{v.lens} — no verdict emitted", "yellow")
+                self._w(f"       {mark} {label}  {arrow} {v.log_path}")
             else:
                 mark = self._c(self._glyph("✗", "X"), "red")
-                arrow = self._glyph("→", "->")
                 self._w(f"       {mark} {self._c(v.lens, 'red')}  {arrow} {v.log_path}")
 
     def review_result(self, met: bool, elapsed: float, log_path, verdicts=None) -> None:
@@ -209,29 +215,46 @@ class Reporter:
         if met:
             mark = self._c(self._glyph("✓", "ok"), "green")
             self._w(f"     {mark} acceptance criteria met  {dur}")
+            return
+        # A lone reviewer's raw verdict decides whether this was a genuine
+        # FAIL or a broken output channel (no VERDICT line at all); a panel's
+        # failing lenses already carry that distinction above, per-lens.
+        no_verdict = (not is_panel and verdicts and verdicts[0].verdict is None)
+        if no_verdict:
+            mark = self._c(self._glyph("!", "!"), "yellow")
+            line = f"     {mark} {self._c('acceptance reviewer emitted no verdict', 'yellow')}  {dur}"
         else:
             mark = self._c(self._glyph("✗", "X"), "red")
             line = f"     {mark} {self._c('acceptance criteria NOT met', 'red')}  {dur}"
-            # A panel's failing lenses already carry their own logs above; only
-            # a lone reviewer needs the summary line to point at its log.
-            if not is_panel:
-                arrow = self._glyph("→", "->")
-                line += f" {arrow} {log_path}"
-            self._w(line)
+        # A panel's failing lenses already carry their own logs above; only
+        # a lone reviewer needs the summary line to point at its log.
+        if not is_panel:
+            arrow = self._glyph("→", "->")
+            line += f" {arrow} {log_path}"
+        self._w(line)
 
     def structure_start(self, model: str) -> None:
         mark = self._glyph("◆", "*")
         self._w(self._c(f"     {mark} structure gate", "magenta")
                 + self._c(f" · {model}", "dim"))
 
-    def structure_result(self, followed: bool, elapsed: float, log_path) -> None:
+    def structure_result(self, followed: bool, elapsed: float, log_path,
+                         verdict: bool | None = False) -> None:
+        """``verdict`` is the reviewer's raw three-state result (True/False/
+        None); when it is None the reviewer left no usable VERDICT line at
+        all, which is reported distinctly from a genuine "NOT followed".
+        """
         dur = self._c(f"({_fmt_dur(elapsed)})", "dim")
+        arrow = self._glyph("→", "->")
         if followed:
             mark = self._c(self._glyph("✓", "ok"), "green")
             self._w(f"     {mark} file structure followed  {dur}")
+        elif verdict is None:
+            mark = self._c(self._glyph("!", "!"), "yellow")
+            self._w(f"     {mark} {self._c('structure reviewer emitted no verdict', 'yellow')}  "
+                    f"{dur} {arrow} {log_path}")
         else:
             mark = self._c(self._glyph("✗", "X"), "red")
-            arrow = self._glyph("→", "->")
             self._w(f"     {mark} {self._c('file structure NOT followed', 'red')}  "
                     f"{dur} {arrow} {log_path}")
 

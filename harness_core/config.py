@@ -37,6 +37,10 @@ DEFAULT_DEBUG = False  # opt-in: run the coder step in an interactive terminal
 # $TERMINAL fallback when unset -- the Debian/Ubuntu alternatives-managed
 # generic terminal alias, present on most Linux desktops.
 DEFAULT_TERMINAL = "x-terminal-emulator"
+# opt-in: when a debug-mode reviewer step emits no usable verdict, ask the
+# developer at the harness's own terminal instead of silently treating it as
+# not-met. Only ever fires alongside HARNESS_DEBUG and a real TTY.
+DEFAULT_DEBUG_CONFIRM = False
 
 # Repo root = the directory that contains this package. The committed
 # .env / .env.example live here.
@@ -171,6 +175,7 @@ def env_defaults() -> dict:
         # $TERMINAL follows the same convention as x-terminal-emulator itself:
         # unset/empty falls back to the documented default.
         "terminal": env_str("TERMINAL", DEFAULT_TERMINAL),
+        "debug_confirm": env_bool("HARNESS_DEBUG_CONFIRM", DEFAULT_DEBUG_CONFIRM),
         # Telegram mirror: only active when both creds are present (see cli).
         "telegram": env_bool("HARNESS_TELEGRAM", True),
         "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
@@ -205,6 +210,7 @@ class Settings:
     gate_timeout: int
     debug: bool
     terminal: str
+    debug_confirm: bool
 
     @property
     def state_path(self) -> Path:

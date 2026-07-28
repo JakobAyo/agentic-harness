@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -323,6 +325,27 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertIsNone(verdicts[0].lens)
         self.assertEqual(verdicts[0].log_path, self.log_path)
 
+    def test_verdict_field_carries_the_raw_three_state_result(self):
+        # PASS and a genuine FAIL both carry their parsed verdict through...
+        _, _, verdicts = self._run([
+            (True, "ok\nVERDICT: PASS"),
+            (True, "bad\nVERDICT: FAIL"),
+            (True, "ok\nVERDICT: PASS"),
+        ], panel_size=3)
+        self.assertEqual([v.verdict for v in verdicts], [True, False, True])
+
+    def test_no_usable_verdict_is_distinct_from_a_genuine_fail(self):
+        # ...but a reviewer that never emits a VERDICT line -- whether it
+        # errored or just forgot to vote -- carries verdict=None, distinct
+        # from `passed=False`, which both cases also set.
+        _, _, verdicts = self._run([
+            (True, "unique-fail-A\nVERDICT: FAIL"),
+            (False, "boom, no verdict line"),
+            (True, "rambling notes, no verdict either"),
+        ], panel_size=3)
+        self.assertEqual([v.passed for v in verdicts], [False, False, False])
+        self.assertEqual([v.verdict for v in verdicts], [False, None, None])
+
 
 class ReviewPanelConcurrencyTests(unittest.TestCase):
     """Verify that a panel's reviewers run concurrently and results stay ordered."""
@@ -421,6 +444,135 @@ class DebugModeReviewTests(unittest.TestCase):
             )
         capped.assert_not_called()
         self.assertEqual(attached.call_count, 2)
+
+
+class DebugConfirmPromptTests(unittest.TestCase):
+    """Spec S-012: an opt-in prompt that lets a developer confirm a debug-mode
+    step's outcome when the reviewer itself left no usable VERDICT line."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+        self.log_path.write_text("", encoding="utf-8")
+
+    def _run(self, result_text="rambling, forgot to vote", debug=True,
+             debug_confirm=True, panel_size=1):
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, result_text)):
+            return review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=panel_size, debug=debug, debug_confirm=debug_confirm,
+            )
+
+    def test_setting_off_never_prompts_and_stays_not_met(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, verdicts = self._run(debug_confirm=False)
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+        self.assertIsNone(verdicts[0].verdict)
+
+    def test_stdin_not_a_tty_never_prompts(self):
+        with patch("sys.stdin.isatty", return_value=False), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(debug_confirm=True)
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+
+    def test_yes_answer_turns_a_missing_verdict_into_a_pass(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="y"):
+            ok, feedback, _ = self._run()
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        self.assertIn("developer confirmed PASS", self.log_path.read_text())
+
+    def test_no_answer_leaves_the_step_failed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="n"):
+            ok, feedback, _ = self._run()
+        self.assertFalse(ok)
+        self.assertIn("developer confirmed FAIL", feedback)
+
+    def test_unrecognised_input_reprompts_instead_of_passing(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=["banana", "huh", "y"]) as mock_input:
+            ok, _, _ = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(mock_input.call_count, 3)
+
+    def test_end_of_input_counts_as_not_met(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=EOFError):
+            ok, _, verdicts = self._run()
+        self.assertFalse(ok)
+        self.assertIsNone(verdicts[0].verdict)
+
+    def test_interrupt_counts_as_not_met(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=KeyboardInterrupt):
+            ok, _, _ = self._run()
+        self.assertFalse(ok)
+
+    def test_explicit_pass_is_never_prompted(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(result_text="all good\nVERDICT: PASS")
+        mock_input.assert_not_called()
+        self.assertTrue(ok)
+
+    def test_explicit_fail_is_never_prompted(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(result_text="missing X\nVERDICT: FAIL")
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+
+    def test_prompt_names_the_spec_and_the_reviewer(self):
+        captured = {}
+
+        def fake_input(prompt):
+            captured["prompt"] = prompt
+            return "y"
+
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=fake_input):
+            self._run()
+        self.assertIn(_SPEC.id, captured["prompt"])
+        self.assertIn("acceptance reviewer", captured["prompt"])
+
+    def test_panel_prompts_never_interleave_and_name_their_lens(self):
+        """A missing-verdict panel of 3 must serialise the prompt (never more
+        than one input() call in flight) and each prompt names its lens."""
+        lock = threading.Lock()
+        in_flight = 0
+        overlapped = False
+        prompts: list[str] = []
+
+        def fake_input(prompt):
+            nonlocal in_flight, overlapped
+            with lock:
+                in_flight += 1
+                if in_flight > 1:
+                    overlapped = True
+            time.sleep(0.05)
+            prompts.append(prompt)
+            with lock:
+                in_flight -= 1
+            return "y"
+
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=fake_input):
+            ok, _, verdicts = self._run(panel_size=3)
+
+        self.assertFalse(overlapped)
+        self.assertEqual(len(prompts), 3)
+        for lens_label in ("correctness", "test quality", "scope"):
+            self.assertTrue(any(lens_label in p for p in prompts))
+        self.assertTrue(ok)
+        self.assertTrue(all(v.passed for v in verdicts))
 
 
 if __name__ == "__main__":

@@ -72,6 +72,13 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                          "HARNESS_DEBUG=1). The harness blocks until that terminal "
                          "session exits. Uses $TERMINAL, falling back to "
                          "x-terminal-emulator.")
+    ap.add_argument("--debug-confirm", action="store_true",
+                    default=defaults["debug_confirm"],
+                    help="With --debug: when a reviewer step emits no usable verdict, "
+                         "prompt on the harness's own terminal for pass/fail instead of "
+                         "treating it as not-met (or set HARNESS_DEBUG_CONFIRM=1). "
+                         "No-op outside debug mode or when the harness's stdin isn't a "
+                         "TTY.")
     ap.add_argument("--allow-dirty", action="store_true",
                     help="Run even if the project's git tree has uncommitted changes "
                          "(otherwise the harness refuses, since the first spec's commit "
@@ -169,6 +176,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         gate_timeout=args.gate_timeout,
         debug=args.debug,
         terminal=args.terminal,
+        debug_confirm=args.debug_confirm,
     )
 
 

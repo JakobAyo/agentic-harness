@@ -102,6 +102,7 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
     def _run_process_spec(self, spec_type: str | None, review_enabled: bool):
@@ -173,6 +174,7 @@ class ReviewPanelOverrideTests(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
     def _run_process_spec(self, review_panel_override: int | None, global_panel: int):
@@ -242,9 +244,10 @@ class StructureGateTests(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
-    def _run(self, *, structure_ret=(True, None), structure_enabled=True,
+    def _run(self, *, structure_ret=(True, None, True), structure_enabled=True,
              review_enabled=True, has_structure=True, body=None, spec_type=None):
         with tempfile.TemporaryDirectory() as d:
             state_dir = Path(d)
@@ -271,14 +274,14 @@ class StructureGateTests(unittest.TestCase):
             return status, struct_mock, review_mock
 
     def test_structure_pass_lets_the_acceptance_review_run(self):
-        status, struct_mock, review_mock = self._run(structure_ret=(True, None))
+        status, struct_mock, review_mock = self._run(structure_ret=(True, None, True))
         self.assertEqual(status, "passed")
         struct_mock.assert_called_once()
         review_mock.assert_called_once()
 
     def test_structure_fail_short_circuits_the_acceptance_review(self):
         status, struct_mock, review_mock = self._run(
-            structure_ret=(False, "duplicated a.ts"))
+            structure_ret=(False, "duplicated a.ts", False))
         self.assertEqual(status, "failed")
         struct_mock.assert_called_once()
         review_mock.assert_not_called()
@@ -349,6 +352,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
@@ -567,6 +571,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
@@ -686,6 +691,7 @@ class FeatureMergeBackTests(unittest.TestCase):
             gate_timeout=60,
             debug=False,
             terminal="x-terminal-emulator",
+            debug_confirm=False,
         )
 
     def _feature_branch_with_commits(self, project_dir: Path) -> str:
@@ -769,7 +775,8 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
     _FILES_BODY = "## Files\n\n```text\nsrc/a.ts        -- MODIFY\n```\n"
 
     def _make_settings(self, state_dir: Path, debug: bool = True,
-                       terminal: str = "test-terminal") -> Settings:
+                       terminal: str = "test-terminal",
+                       debug_confirm: bool = False) -> Settings:
         return Settings(
             specs=Path("/tmp/specs"),
             project_dir=Path("/tmp/project"),
@@ -792,6 +799,7 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
             gate_timeout=60,
             debug=debug,
             terminal=terminal,
+            debug_confirm=debug_confirm,
         )
 
     def test_debug_and_terminal_forwarded_to_review_structure(self):
@@ -811,7 +819,7 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
                  patch.object(runner, "is_git_repo", return_value=True), \
                  patch.object(runner, "has_enforceable_structure", return_value=True), \
                  patch.object(runner, "review_structure",
-                               return_value=(True, None)) as struct_mock, \
+                               return_value=(True, None, True)) as struct_mock, \
                  patch.object(runner, "review_acceptance",
                                return_value=(True, None, [])), \
                  patch.object(runner, "git_commit", return_value=None):
@@ -903,6 +911,7 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
                 gate_timeout=60,
                 debug=True,
                 terminal="test-terminal",
+                debug_confirm=False,
             )
 
             specs = [
@@ -932,6 +941,60 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
                                 + list(docs_commit_calls[-1][1].values()))
             self.assertIn(True, last_commit_args)
             self.assertIn("test-terminal", last_commit_args)
+
+    def test_debug_confirm_forwarded_to_review_structure(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"],
+                body=self._FILES_BODY,
+                path=state_dir / "S-1.md", content_hash="hash",
+            )
+            settings = self._make_settings(state_dir, debug_confirm=True)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=True), \
+                 patch.object(runner, "has_enforceable_structure", return_value=True), \
+                 patch.object(runner, "review_structure",
+                               return_value=(True, None, True)) as struct_mock, \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, None, [])), \
+                 patch.object(runner, "git_commit", return_value=None):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            # Call: review_structure(spec, project_dir, model, bin, driver,
+            #                        log, max_chars, timeout, debug, terminal,
+            #                        debug_confirm)
+            args = struct_mock.call_args[0]
+            self.assertEqual(args[10], True)  # debug_confirm
+
+    def test_debug_confirm_forwarded_to_review_acceptance(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "S-1.md", content_hash="hash",
+            )
+            settings = self._make_settings(state_dir, debug_confirm=True)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False), \
+                 patch.object(runner, "review_acceptance",
+                               return_value=(True, None, [])) as review_mock, \
+                 patch.object(runner, "git_commit", return_value=None):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            # Call: review_acceptance(spec, project_dir, model, bin, driver,
+            #                         log, max_chars, timeout, panel, debug,
+            #                         terminal, debug_confirm)
+            args = review_mock.call_args[0]
+            self.assertEqual(args[11], True)  # debug_confirm
 
 
 if __name__ == "__main__":

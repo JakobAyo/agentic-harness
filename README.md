@@ -432,8 +432,9 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |
 | `HARNESS_GATE_TIMEOUT` | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate; a hung gate is killed. |
-| `HARNESS_DEBUG` | `--debug` | `0` (off) | Run the coder agent step in a new interactive terminal seeded with the same prompt, instead of headless/captured; the harness blocks until that session exits and uses its exit code as the coder step's pass/fail signal. Only the coder step changes — the acceptance review and structure gate still run normally. |
+| `HARNESS_DEBUG` | `--debug` | `0` (off) | Run every agent step — coder, acceptance reviewer(s), structure reviewer — in a new interactive terminal seeded with the same prompt, instead of headless/captured. The session is recorded to a transcript alongside the step's log; the harness blocks until the session exits, then recovers the agent's real exit status from inside the terminal and reads the transcript back exactly as it would headless output, so a reviewer's `VERDICT:` line is honoured. Falls back to an uncaptured launch (today's coarser exit-code-only signal) if no session recorder (`script`, from util-linux) is installed. |
 | `TERMINAL` (no `HARNESS_` prefix) | (none) | `x-terminal-emulator` | Terminal emulator debug mode launches, invoked as `$TERMINAL -e <cmd>` (xterm, urxvt, alacritty, kitty, konsole, ...). |
+| `HARNESS_DEBUG_CONFIRM` | `--debug-confirm` | `0` (off) | With `HARNESS_DEBUG` on: when a reviewer step (acceptance or structure) emits no usable `VERDICT:` line, prompt on the harness's own terminal for pass/fail instead of treating it as not-met. Only prompts when debug mode is on and the harness's own stdin is a real TTY (never in an unattended run); an explicit PASS/FAIL is never second-guessed. |
 | `HARNESS_PERMISSION_MODE` | `--permission-mode` | `acceptEdits` | `claude` driver only: passed to `claude --permission-mode` for the coder (auto-accepts file edits). |
 | `HARNESS_REVIEW_PERMISSION_MODE` | `--review-permission-mode` | `plan` | `claude` driver only: passed to `claude --permission-mode` for the read-only acceptance reviewer; must not allow edits. |
 | `HARNESS_CLAUDE_BIN` | `--claude-bin` | `claude` | Path/name of the Claude Code binary. |
@@ -468,7 +469,8 @@ are flag-only (no env var).
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call. |
 | `--gate-timeout` | `900` | Hard cap (seconds) per verification gate. |
-| `--debug` | (off) | Run the coder agent step in a new interactive terminal seeded with the same prompt, instead of headless/captured (or set `HARNESS_DEBUG=1`); blocks until that session exits and uses its exit code as the coder step's pass/fail signal. |
+| `--debug` | (off) | Run every agent step in a new interactive terminal seeded with the same prompt, instead of headless/captured (or set `HARNESS_DEBUG=1`); the session is captured and read back exactly like headless output, so verdicts still work. |
+| `--debug-confirm` | (off) | With `--debug`: when a reviewer step emits no usable verdict, prompt on the harness's own terminal for pass/fail instead of treating it as not-met (or set `HARNESS_DEBUG_CONFIRM=1`). No-op outside debug mode or when the harness's stdin isn't a TTY. |
 | `--allow-dirty` | (off) | Run even if the project's git tree has uncommitted changes. |
 | `--permission-mode` | `acceptEdits` | `claude` driver only: passed to `claude` for the coder (auto-accepts file edits). |
 | `--review-permission-mode` | `plan` | `claude` driver only: passed to `claude` for the read-only reviewer; must not allow edits. |
