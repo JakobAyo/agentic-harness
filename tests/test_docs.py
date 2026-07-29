@@ -151,6 +151,21 @@ class UpdateReadmeBestEffortTests(unittest.TestCase):
                 )
             # No exception -- best-effort means a bad outcome is swallowed.
 
+    def test_debug_mode_uses_interactive_path_not_headless(self):
+        """With debug=True, the README updater calls run_attached, not run_capped."""
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            with patch("harness_core.agent.run_capped") as capped, \
+                 patch("harness_core.agent.run_attached", return_value=0) as attached:
+                update_readme_best_effort(
+                    project_dir, [_spec("S-1", "Add a thing")],
+                    "coding-model", "claude", ClaudeDriver(),
+                    Path(tmp) / "readme.log", 60,
+                    debug=True, terminal="test-terminal",
+                )
+            capped.assert_not_called()
+            attached.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

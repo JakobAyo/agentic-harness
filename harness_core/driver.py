@@ -45,6 +45,17 @@ class ClaudeDriver:
             "--output-format", "json",
         ]
 
+    def build_interactive_cmd(self, prompt: str, model: str, access: str,
+                              bin: str) -> list[str]:
+        """Same invocation as `build_cmd`, minus the headless/print-mode flags
+        (`-p`, `--output-format json`) -- the prompt stays a positional
+        argument so the interactive session opens seeded with it."""
+        return [
+            bin, prompt,
+            "--model", model,
+            "--permission-mode", self.permission_modes[access],
+        ]
+
     def parse_result(self, returncode: int, raw: str, timed_out: bool,
                      timeout: int) -> tuple[bool, str]:
         """Unwrap `claude`'s `--output-format json` envelope into
@@ -83,6 +94,18 @@ class PiDriver:
 
     def build_cmd(self, prompt: str, model: str, access: str, bin: str) -> list[str]:
         cmd = [bin, "-p", prompt, "--model", model, "--approve", "--no-session"]
+        allowlist = self.tools[access]
+        if allowlist:
+            cmd += ["--tools", allowlist]
+        return cmd
+
+    def build_interactive_cmd(self, prompt: str, model: str, access: str,
+                              bin: str) -> list[str]:
+        """Same invocation as `build_cmd`, minus the headless flags (`-p`,
+        `--approve`, `--no-session`) -- the prompt stays a positional
+        argument so the interactive session opens seeded with it. The
+        `--tools` allowlist is kept when the resolved role has one."""
+        cmd = [bin, prompt, "--model", model]
         allowlist = self.tools[access]
         if allowlist:
             cmd += ["--tools", allowlist]

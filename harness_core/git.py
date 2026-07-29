@@ -58,7 +58,9 @@ def changed_paths(project_dir: Path) -> dict[str, str]:
 
 def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
                bin: str, driver, log_path: Path,
-               timeout: int = DEFAULT_AGENT_TIMEOUT) -> str | None:
+               timeout: int = DEFAULT_AGENT_TIMEOUT,
+               debug: bool = False,
+               terminal: str | None = None) -> str | None:
     """Hand staging + commit to the git-committer agent, routed through the
     same driver as every other agent call so the invocation stays in one
     place. ``spec_id`` is the driving spec's id, appended as a `Spec: <id>`
@@ -71,7 +73,8 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
         f"paragraph after a blank line: Spec: {spec_id}"
     )
     invoke_agent(prompt, project_dir, model, access="write", bin=bin,
-                driver=driver, log_path=log_path, timeout=timeout)
+                driver=driver, log_path=log_path, timeout=timeout,
+                debug=debug, terminal=terminal)
     # Only report a SHA if HEAD actually advanced: the agent may make no commit
     # (nothing staged, or it errored), and the unchanged HEAD must not be
     # mistaken for this spec's commit.

@@ -76,6 +76,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             settings.project_dir, settings.coding_model, access="write",
             bin=settings.claude_bin, driver=settings.driver, log_path=claude_log,
             timeout=settings.agent_timeout, log_composition=True,
+            debug=settings.debug, terminal=settings.terminal,
         )
         reporter.model_done(ok_agent, time.monotonic() - t0, claude_log)
 
@@ -100,12 +101,14 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             slog = log_base / f"attempt-{attempt}.structure.log"
             reporter.structure_start(settings.review_model)
             t0 = time.monotonic()
-            structure_ok, findings = review_structure(
+            structure_ok, findings, structure_verdict = review_structure(
                 spec, settings.project_dir, settings.review_model,
                 settings.claude_bin, settings.driver, slog,
                 settings.max_failure_chars, settings.agent_timeout,
+                settings.debug, settings.terminal, settings.debug_confirm,
             )
-            reporter.structure_result(structure_ok, time.monotonic() - t0, slog)
+            reporter.structure_result(structure_ok, time.monotonic() - t0, slog,
+                                      structure_verdict)
             if not structure_ok:
                 verify_ok = False
                 failure_report = (
@@ -130,7 +133,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 spec, settings.project_dir, settings.review_model,
                 settings.claude_bin, settings.driver, rlog,
                 settings.max_failure_chars, settings.agent_timeout,
-                panel,
+                panel, settings.debug, settings.terminal, settings.debug_confirm,
             )
             elapsed = time.monotonic() - t0
             reporter.review_panel(verdicts)
@@ -161,6 +164,8 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                     settings.driver,
                     log_base / f"attempt-{attempt}.commit.log",
                     settings.agent_timeout,
+                    settings.debug,
+                    settings.terminal,
                 )
                 reporter.committed(commit)
             else:
@@ -202,11 +207,13 @@ def _finish_feature_group(base_branch: str, branch: str, group_specs: list[Spec]
         settings.project_dir, group_specs, settings.coding_model,
         settings.claude_bin, settings.driver,
         log_base / "readme.log", settings.agent_timeout,
+        settings.debug, settings.terminal,
     )
     commit = git_commit(
         settings.project_dir, f"update docs for {branch}", group_specs[-1].id,
         settings.coding_model, settings.claude_bin, settings.driver,
         log_base / "docs-commit.log", settings.agent_timeout,
+        settings.debug, settings.terminal,
     )
     reporter.feature_docs_updated(branch, commit)
 

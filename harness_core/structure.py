@@ -34,7 +34,7 @@ from pathlib import Path
 from .agent import invoke_agent
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .git import changed_paths
-from .review import VERDICT_PREFIX, parse_verdict
+from .review import VERDICT_PREFIX, confirm_missing_verdict, parse_verdict
 from .specs import Spec, select_sections, split_sections
 
 VALID_TAGS = ("ADD", "MODIFY", "DELETE", "RENAME")
@@ -304,30 +304,46 @@ def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
 def review_structure(spec: Spec, project_dir: Path, model: str,
                      bin: str, driver, log_path: Path,
                      max_chars: int = MAX_FAILURE_CHARS,
-                     timeout: int = DEFAULT_AGENT_TIMEOUT) -> tuple[bool, str | None]:
-    """Run the structure gate. Returns ``(followed, feedback)``.
+                     timeout: int = DEFAULT_AGENT_TIMEOUT,
+                     debug: bool = False,
+                     terminal: str | None = None,
+                     debug_confirm: bool = False,
+                     ) -> tuple[bool, str | None, bool | None]:
+    """Run the structure gate. Returns ``(followed, feedback, verdict)``.
 
-    ``(True, None)`` when there is nothing to enforce, when the deterministic
-    check is clean (no agent spent), or when the reviewer returns PASS.
-    Otherwise ``(False, feedback)`` where feedback is the evidence plus the
-    reviewer's findings, truncated to the feedback budget and ready to feed
-    back to the coder.
+    ``(True, None, True)`` when there is nothing to enforce, when the
+    deterministic check is clean (no agent spent), or when the reviewer
+    returns PASS. Otherwise ``(False, feedback, verdict)`` where feedback is
+    the evidence plus the reviewer's findings, truncated to the feedback
+    budget and ready to feed back to the coder.
+
+    ``verdict`` is the raw three-state result of :func:`parse_verdict`
+    (True/False/None), carried alongside ``followed`` so a caller can report
+    "no usable verdict emitted" distinctly from a genuine FAIL -- an errored
+    agent also parses to None, since it left no VERDICT line either.
+
+    With ``debug_confirm`` on (and only in debug mode, on a real terminal), a
+    missing verdict is a chance to ask the developer directly instead of
+    defaulting to "not followed" -- see :func:`confirm_missing_verdict` in
+    `review.py`. A verdict the reviewer itself gave (PASS or FAIL) is never
+    second-guessed.
     """
     section = parse_files_section(spec.body)
     if section is None or not section.tagged:
-        return True, None  # nothing declared to enforce
+        return True, None, True  # nothing declared to enforce
 
     report = compare(section, changed_paths(project_dir))
     if report.clean:
-        return True, None  # deterministic pass -- no agent needed
+        return True, None, True  # deterministic pass -- no agent needed
 
     ok, result_text = invoke_agent(
         build_structure_prompt(spec, report), project_dir, model,
         access="read", bin=bin, driver=driver, log_path=log_path, timeout=timeout,
+        debug=debug, terminal=terminal,
     )
     verdict = parse_verdict(result_text)
     if verdict is True:
-        return True, None
+        return True, None, verdict
 
     evidence = _render_report(report)
     findings = (result_text or "").strip()
@@ -337,5 +353,20 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
     elif verdict is None:
         findings = ("(the structure reviewer did not emit a clear VERDICT line; "
                     "treating the structure as not yet followed)\n\n" + findings)
+
+    if verdict is None:
+        confirmed = confirm_missing_verdict(spec, "structure reviewer", debug, debug_confirm)
+        if confirmed is not None:
+            note = ("developer confirmed PASS at the debug prompt" if confirmed
+                    else "developer confirmed FAIL at the debug prompt")
+            try:
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(f"\n=== DEBUG VERDICT CONFIRMATION ===\n{note}\n")
+            except OSError:
+                pass
+            if confirmed:
+                return True, None, verdict
+            findings = f"({note})\n\n{findings}"
+
     feedback = f"{evidence}\n\n{findings}"
-    return False, feedback[-max_chars:]
+    return False, feedback[-max_chars:], verdict

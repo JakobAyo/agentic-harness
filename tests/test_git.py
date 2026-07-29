@@ -74,6 +74,19 @@ class SpecTrailerTests(unittest.TestCase):
             self.assertIn("Spec: S-042", prompt)
             self.assertNotIn("Spec: S-011", prompt)
 
+    def test_debug_mode_uses_interactive_path_not_headless(self):
+        """With debug=True, git_commit calls run_attached, not run_capped."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("harness_core.agent.run_capped") as capped, \
+                 patch("harness_core.agent.run_attached", return_value=0) as attached:
+                git_commit(
+                    Path(tmp), "S-1 Add a thing", "S-1",
+                    "model", "claude", ClaudeDriver(), Path(tmp) / "log.txt",
+                    debug=True, terminal="test-terminal",
+                )
+            capped.assert_not_called()
+            attached.assert_called_once()
+
 
 class BranchHelperTests(unittest.TestCase):
     def test_switch_branch_checks_out_an_existing_branch(self):

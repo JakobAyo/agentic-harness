@@ -47,6 +47,31 @@ class ClaudeDriverBuildCmdTests(unittest.TestCase):
         self.assertEqual(cmd[0], "/opt/claude/claude")
 
 
+class ClaudeDriverBuildInteractiveCmdTests(unittest.TestCase):
+    def test_drops_headless_flags_but_keeps_model_and_permission_mode(self):
+        driver = ClaudeDriver()
+        cmd = driver.build_interactive_cmd("do the thing", "claude-sonnet-4-6",
+                                           "write", "claude")
+
+        self.assertEqual(cmd[0], "claude")
+        self.assertNotIn("-p", cmd)
+        self.assertNotIn("--output-format", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "claude-sonnet-4-6")
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "acceptEdits")
+
+    def test_prompt_stays_a_positional_argument(self):
+        driver = ClaudeDriver()
+        cmd = driver.build_interactive_cmd("seed this prompt", "model", "write", "claude")
+
+        self.assertIn("seed this prompt", cmd)
+
+    def test_read_access_uses_the_plan_permission_mode(self):
+        driver = ClaudeDriver()
+        cmd = driver.build_interactive_cmd("review this", "model", "read", "claude")
+
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "plan")
+
+
 class ClaudeDriverParseResultTests(unittest.TestCase):
     def test_unwraps_the_json_result_envelope(self):
         driver = ClaudeDriver()
@@ -128,6 +153,33 @@ class PiDriverBuildCmdTests(unittest.TestCase):
     def test_bin_argument_is_used_as_the_executable(self):
         driver = PiDriver()
         cmd = driver.build_cmd("x", "model", "write", "/opt/pi/pi")
+
+        self.assertEqual(cmd[0], "/opt/pi/pi")
+
+
+class PiDriverBuildInteractiveCmdTests(unittest.TestCase):
+    def test_write_access_drops_headless_flags_but_keeps_model_and_prompt(self):
+        driver = PiDriver()
+        cmd = driver.build_interactive_cmd("do the thing", "deepseek/deepseek-v4-flash",
+                                           "write", "pi")
+
+        self.assertEqual(cmd[0], "pi")
+        self.assertIn("do the thing", cmd)
+        self.assertEqual(cmd[cmd.index("--model") + 1], "deepseek/deepseek-v4-flash")
+        self.assertNotIn("-p", cmd)
+        self.assertNotIn("--approve", cmd)
+        self.assertNotIn("--no-session", cmd)
+        self.assertNotIn("--tools", cmd)
+
+    def test_read_access_keeps_the_read_only_tools_allowlist(self):
+        driver = PiDriver()
+        cmd = driver.build_interactive_cmd("review this", "model", "read", "pi")
+
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "read,grep,find,ls")
+
+    def test_bin_argument_is_used_as_the_executable(self):
+        driver = PiDriver()
+        cmd = driver.build_interactive_cmd("x", "model", "write", "/opt/pi/pi")
 
         self.assertEqual(cmd[0], "/opt/pi/pi")
 

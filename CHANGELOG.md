@@ -6,6 +6,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-07-29
+
+### Added
+- A **debug mode** (`HARNESS_DEBUG` / `--debug`, with `TERMINAL` naming the
+  emulator): instead of running an agent headless and captured, the harness
+  seeds a real terminal session with the prompt so a developer can watch the
+  agent work and type into it directly, and blocks on that session. It covers
+  every agent step — coder, structure gate, acceptance reviewers, committer,
+  and README updater — so a `--debug` run opens each one in the attached
+  terminal rather than only the coding step.
+- **Debug-session capture**, so a watched run still produces a real verdict.
+  Debug mode previously judged a step by the terminal emulator's own exit code,
+  which is `0` on several emulators regardless of the wrapped agent's real
+  status, and left no output for reviewers' `VERDICT:` lines to be parsed from.
+  The interactive command is now wrapped with util-linux `script` (when
+  installed) to record the full session and the wrapped command's true exit
+  status, both recovered after the terminal closes; the transcript is stripped
+  of escape sequences and redraws and fed back through the same path as
+  headless output. Falls back to the previous uncaptured, exit-code-only
+  launch when no recorder is available.
+- **Distinct reporting for a missing reviewer verdict.** The three-state
+  `parse_verdict` result is threaded through `review_acceptance` and
+  `review_structure`, so a reviewer that left no usable `VERDICT:` line —
+  whether it errored or simply forgot to vote — is surfaced as "no verdict
+  emitted" instead of being folded into a genuine FAIL.
+- An **opt-in confirmation prompt** (`HARNESS_DEBUG_CONFIRM` /
+  `--debug-confirm`) for a debug-mode reviewer step that emitted no usable
+  verdict: the harness asks at its own terminal whether the step actually
+  passed rather than silently treating it as not-met. It only fires with the
+  flag on, debug mode enabled, and a real TTY on the harness's own stdin, so
+  unattended runs never block, and an explicit PASS/FAIL from the reviewer is
+  never second-guessed.
+- Cross-linked `review_panel` sizing guidance across the README, `.env.example`,
+  the create-specs skill, and `TEMPLATE.md`, including advice to prefer an odd
+  panel size to avoid ties.
+
+### Fixed
+- `parse_verdict` now tolerates Markdown-decorated verdict lines. Reviewers
+  sometimes wrap the `VERDICT:` line in bold, a heading, a blockquote, a list
+  marker, or inline code, or add stray punctuation or emoji around the label or
+  value; the decoration is scrubbed before matching so those lines still
+  resolve. A line containing both PASS and FAIL tokens is treated as ambiguous
+  and resets the verdict.
+
 ## [0.6.0] - 2026-07-07
 
 ### Added
@@ -229,6 +273,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.7.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.5.0
 [0.4.1]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.4.1

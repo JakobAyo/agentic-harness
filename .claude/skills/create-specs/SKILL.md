@@ -110,7 +110,7 @@ Keys:
 | `depends_on` | yes | List of ids that must pass first (use `[]` if none). |
 | `verify` | no | **Omit entirely** to use the harness's auto-detected stack gates (lint/test/build for the detected stack). Only include it to override gates for this one spec, using commands that fit the project's stack. An explicit list — even `[]` — replaces the defaults. |
 | `branch` | no | Names the feature branch this spec's work belongs on, e.g. `feature/search-box`. Giving two or more specs the same `branch` value groups them into one feature that the harness branches, completes, and merges back as a unit. Specs sharing a feature **must be numbered consecutively** — the harness groups by sorted filename order, not by the `branch` value alone. |
-| `review_panel` | no | Positive integer overriding the global `--review-panel` / `HARNESS_REVIEW_PANEL` for this spec's acceptance review only. Omit to use the global default. Size it by the step's importance/complexity/risk: leave a trivial, low-risk change at the default (1), and give a complex or high-blast-radius change a larger panel (e.g. `3`). The verdict is a majority vote across the panel, so prefer an odd size to avoid ties. |
+| `review_panel` | no | Positive integer overriding the global `--review-panel` / `HARNESS_REVIEW_PANEL` for this spec's acceptance review only. Omit to use the global default. Size it by the step's importance/complexity/risk: leave a trivial, low-risk change at the default (1), and give a complex or high-blast-radius change a larger panel (e.g. `3`). The verdict is a majority vote across the panel, so prefer an odd size to avoid ties. See `specs/TEMPLATE.md` for a worked example. |
 
 ## Body — strict format
 

@@ -287,37 +287,41 @@ class ReviewStructureTests(unittest.TestCase):
         changed = MagicMock()
         with patch("harness_core.structure.changed_paths", changed), \
              patch("harness_core.agent.run_capped") as capped:
-            ok, feedback = review_structure(
+            ok, feedback, verdict = review_structure(
                 self._spec("## Goal\n\nno files here\n"), Path("/tmp/project"),
                 "claude-opus-4-8", "claude", ClaudeDriver(),
                 self.log_path,
             )
         self.assertTrue(ok)
         self.assertIsNone(feedback)
+        self.assertTrue(verdict)
         changed.assert_not_called()  # never even diffed
         capped.assert_not_called()   # never spent an agent
 
     def test_clean_changeset_passes_deterministically_without_an_agent(self):
-        (ok, feedback), capped = self._run({"src/a.ts": "M", "src/b.ts": "A"})
+        (ok, feedback, verdict), capped = self._run({"src/a.ts": "M", "src/b.ts": "A"})
         self.assertTrue(ok)
         self.assertIsNone(feedback)
+        self.assertTrue(verdict)
         capped.assert_not_called()  # free pass -- the diff already matched
 
     def test_discrepancy_then_agent_pass(self):
-        (ok, feedback), capped = self._run(
+        (ok, feedback, verdict), capped = self._run(
             {"src/a.ts": "M", "src/b.ts": "A", "extra.ts": "A"},
             agent_verdict=(True, "the extra file is a benign helper\nVERDICT: PASS"),
         )
         self.assertTrue(ok)
         self.assertIsNone(feedback)
+        self.assertTrue(verdict)
         capped.assert_called_once()  # the agent was consulted
 
     def test_discrepancy_then_agent_fail_returns_evidence_and_findings(self):
-        (ok, feedback), _ = self._run(
+        (ok, feedback, verdict), _ = self._run(
             {"src/a.ts": "A", "dup/a.ts": "A"},  # a.ts duplicated, not modified
             agent_verdict=(True, "a.ts was duplicated under dup/\nVERDICT: FAIL"),
         )
         self.assertFalse(ok)
+        self.assertFalse(verdict)
         # Deterministic evidence is included for the coder...
         self.assertIn("src/a.ts", feedback)
         self.assertIn("src/b.ts", feedback)  # untouched ADD target
@@ -325,12 +329,133 @@ class ReviewStructureTests(unittest.TestCase):
         self.assertIn("duplicated", feedback)
 
     def test_agent_without_a_verdict_line_is_treated_as_not_followed(self):
-        (ok, feedback), _ = self._run(
+        (ok, feedback, verdict), _ = self._run(
             {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"},
             agent_verdict=(True, "hmm, I am not sure and forgot to vote"),
         )
         self.assertFalse(ok)
+        self.assertIsNone(verdict)
         self.assertIn("did not emit a clear VERDICT", feedback)
+
+    def test_errored_agent_also_carries_a_none_verdict(self):
+        # An agent that errors out leaves no VERDICT line either, so it
+        # collapses into the same "no usable verdict" state as an ambiguous
+        # response -- the caller cannot tell a broken output channel from a
+        # reviewer that simply forgot to vote, and shouldn't have to.
+        (ok, feedback, verdict), _ = self._run(
+            {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"},
+            agent_verdict=(False, "boom, the reviewer agent crashed"),
+        )
+        self.assertFalse(ok)
+        self.assertIsNone(verdict)
+        self.assertIn("reviewer agent itself errored", feedback)
+
+    def test_debug_mode_uses_interactive_path_not_headless(self):
+        """With debug=True the structure reviewer calls run_attached, not run_capped."""
+        with patch("harness_core.structure.changed_paths",
+                   return_value={"src/a.ts": "M", "extra.ts": "A"}), \
+             patch("harness_core.agent.run_capped") as capped, \
+             patch("harness_core.agent.run_attached", return_value=0) as attached:
+            review_structure(
+                self._spec(self.body), Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                debug=True, terminal="test-terminal",
+            )
+        capped.assert_not_called()
+        attached.assert_called_once()
+
+
+class StructureDebugConfirmPromptTests(unittest.TestCase):
+    """Spec S-012: the structure gate honours the same opt-in debug-confirm
+    prompt as the acceptance reviewer."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.structure.log"
+        self.log_path.write_text("", encoding="utf-8")
+        self.body = _body_with_files(
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── b.ts        -- ADD\n"
+        )
+        self.spec = Spec(id="S-9", title="t", verify=None, body=self.body,
+                         path=Path("/tmp/S-9.md"), content_hash="h")
+        self.changeset = {"extra.ts": "A", "src/a.ts": "M", "src/b.ts": "A"}
+
+    def _run(self, result_text="hmm, forgot to vote", debug=True, debug_confirm=True):
+        with patch("harness_core.structure.changed_paths", return_value=self.changeset), \
+             patch("harness_core.structure.invoke_agent",
+                   return_value=(True, result_text)):
+            return review_structure(
+                self.spec, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                debug=debug, debug_confirm=debug_confirm,
+            )
+
+    def test_setting_off_never_prompts_and_stays_not_followed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, verdict = self._run(debug_confirm=False)
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+        self.assertIsNone(verdict)
+
+    def test_stdin_not_a_tty_never_prompts(self):
+        with patch("sys.stdin.isatty", return_value=False), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(debug_confirm=True)
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+
+    def test_yes_answer_turns_a_missing_verdict_into_followed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="y"):
+            ok, feedback, _ = self._run()
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        self.assertIn("developer confirmed PASS", self.log_path.read_text())
+
+    def test_no_answer_leaves_it_not_followed(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="n"):
+            ok, feedback, _ = self._run()
+        self.assertFalse(ok)
+        self.assertIn("developer confirmed FAIL", feedback)
+
+    def test_unrecognised_input_reprompts_instead_of_passing(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=["nope", "?", "y"]) as mock_input:
+            ok, _, _ = self._run()
+        self.assertTrue(ok)
+        self.assertEqual(mock_input.call_count, 3)
+
+    def test_end_of_input_counts_as_not_met(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=EOFError):
+            ok, _, verdict = self._run()
+        self.assertFalse(ok)
+        self.assertIsNone(verdict)
+
+    def test_explicit_fail_is_never_prompted(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input") as mock_input:
+            ok, _, _ = self._run(result_text="bad\nVERDICT: FAIL")
+        mock_input.assert_not_called()
+        self.assertFalse(ok)
+
+    def test_prompt_names_the_spec_and_the_structure_reviewer(self):
+        captured = {}
+
+        def fake_input(prompt):
+            captured["prompt"] = prompt
+            return "y"
+
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=fake_input):
+            self._run()
+        self.assertIn(self.spec.id, captured["prompt"])
+        self.assertIn("structure reviewer", captured["prompt"])
 
 
 if __name__ == "__main__":
