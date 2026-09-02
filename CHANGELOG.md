@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- S-004: Add the telemetry sink module and a central cross-project data directory
+- S-005: Parse driver usage data and emit an agent_call telemetry event per agent invocation
+- S-006: Attribute telemetry to the running spec and emit gate_run and spec_outcome events
+- S-007: Emit a verdict telemetry event per acceptance reviewer and structure review
+- S-008: Capture a per-attempt diff of the project and record no-progress loop signals
+- S-009: Finalise a self-contained per-spec telemetry bundle and append it to a root index
+- S-010: Record each harness invocation in run.json and capture harness crashes with a traceback
+- S-011: Document the telemetry feature in the README and .env.example
+
 ## [0.7.0] - 2026-07-29
 
 ### Added
