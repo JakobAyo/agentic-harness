@@ -32,6 +32,7 @@ The implementation is split by responsibility:
   git          -- per-spec commits
   reporter     -- color-aware wrapper for all run/process output
   runner       -- the per-spec feedback loop
+  telemetry    -- best-effort local diagnostic event sink
   cli          -- argument parsing + wiring (entrypoint: main)
 """
 

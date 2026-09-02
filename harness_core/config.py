@@ -180,6 +180,7 @@ def env_defaults() -> dict:
         "telegram": env_bool("HARNESS_TELEGRAM", True),
         "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
         "telegram_chat_id": env_str("HARNESS_TELEGRAM_CHAT_ID", None),
+        "telemetry_dir": env_str("HARNESS_TELEMETRY_DIR", None),
     }
 
 
@@ -211,6 +212,7 @@ class Settings:
     debug: bool
     terminal: str
     debug_confirm: bool
+    telemetry_dir: Path | None = None
 
     @property
     def state_path(self) -> Path:
