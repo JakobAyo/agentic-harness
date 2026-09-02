@@ -139,6 +139,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
     rec.update(status="in_progress", content_hash=spec.content_hash,
                title=spec.title, updated_at=run_ts)
     rec.setdefault("attempts_log", [])
+    panel = spec.review_panel if spec.review_panel is not None else settings.review_panel
 
     telemetry.set_spec_context(spec.id, spec.content_hash)
     try:
@@ -237,7 +238,6 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             # `type` can additionally skip it (see specs.review_required).
             review_ok = None
             if verify_ok and settings.review_enabled and review_required(spec.type):
-                panel = spec.review_panel if spec.review_panel is not None else settings.review_panel
                 rlog = log_base / f"attempt-{attempt}.review.log"
                 reporter.review_start(settings.review_model, panel)
                 t0 = time.monotonic()
@@ -332,6 +332,17 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         )
         return "failed"
     finally:
+        try:
+            telemetry.finalize_spec_bundle(
+                spec, rec, log_base, settings,
+                gates=verify_cmds, stack=stack_name, review_panel=panel,
+            )
+        except Exception:
+            pass
+        try:
+            telemetry.append_index(spec, rec, settings)
+        except Exception:
+            pass
         telemetry.clear_spec_context()
 
 

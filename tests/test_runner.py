@@ -1628,5 +1628,215 @@ class AttemptEndDiffAndSignalTests(unittest.TestCase):
             self.assertEqual(Path(attempt_end["diff_path"]), diff_file.resolve())
 
 
+class SpecBundleFinalisationTests(unittest.TestCase):
+    """Spec S-009: process_spec's finally clause turns the spec's telemetry
+    directory into a self-contained bundle (logs/, spec.md, state-record.json,
+    settings.json) and appends one line to the root index.jsonl -- on the
+    pass path, the fail path, and even when an exception propagates."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _make_settings(self, project_dir: Path, state_dir: Path, telemetry_dir: Path,
+                       max_attempts: int = 1) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            structure_gate_enabled=False,
+            max_attempts=max_attempts,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
+            debug_confirm=False,
+            telemetry_dir=telemetry_dir,
+        )
+
+    def _write_spec(self, state_dir: Path, spec_id: str = "S-1",
+                    title: str = "Do a thing") -> Spec:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        text = f"## Goal\n\n{spec_id} body text.\n"
+        path = state_dir / f"{spec_id}.md"
+        path.write_text(text, encoding="utf-8")
+        return Spec(id=spec_id, title=title, verify=["true"], body=text, path=path,
+                   content_hash="hash-" + spec_id)
+
+    def _bundle(self, telemetry_dir: Path, slug: str, spec_id: str, run_id: str) -> Path:
+        return telemetry_dir / slug / spec_id / run_id
+
+    def _index_lines(self, telemetry_dir: Path) -> list[dict]:
+        path = telemetry_dir / "index.jsonl"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def _fake_invoke_agent(self, prompt, proj, model, *, access, bin, driver,
+                           log_path, timeout, log_composition=False,
+                           debug=False, terminal=None, stage=None):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("coder log", encoding="utf-8")
+        return True, ""
+
+    def _fake_run_command(self, cmd, cwd, log_path, timeout, code=0, output="ok"):
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text(f"$ {cmd}\n\n{output}\n", encoding="utf-8")
+        return code, output
+
+    def test_bundle_after_a_passing_spec(self):
+        with tempfile.TemporaryDirectory() as d:
+            project_dir = Path(d) / "project"
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._write_spec(state_dir)
+
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
+                 patch.object(runner, "run_command", side_effect=self._fake_run_command), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter,
+                                             stack_name="python")
+
+            self.assertEqual(status, "passed")
+            bundle = self._bundle(telemetry_dir, slug, spec.id, run_id)
+
+            self.assertTrue((bundle / "logs" / "attempt-1.claude.log").is_file())
+            self.assertEqual((bundle / "spec.md").read_bytes(), spec.path.read_bytes())
+
+            rec = state.record(spec.id)
+            state_record = json.loads((bundle / "state-record.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_record, rec)
+            self.assertEqual(state_record["status"], "passed")
+
+            settings_json = json.loads((bundle / "settings.json").read_text(encoding="utf-8"))
+            for key in ("harness_version", "python_version", "platform", "driver",
+                       "review_model", "coding_model", "review_panel", "review_enabled",
+                       "structure_gate_enabled", "max_attempts", "agent_timeout",
+                       "gate_timeout", "max_failure_chars", "stack", "gates",
+                       "project_dir", "project_slug", "state_dir", "debug",
+                       "debug_confirm", "telemetry_dir", "run_id"):
+                self.assertIn(key, settings_json)
+            self.assertEqual(settings_json["gates"], ["true"])
+            self.assertEqual(settings_json["stack"], "python")
+            self.assertEqual(settings_json["run_id"], run_id)
+            self.assertNotIn("telegram", json.dumps(settings_json).lower())
+
+            index_entries = self._index_lines(telemetry_dir)
+            self.assertEqual(len(index_entries), 1)
+            self.assertEqual(index_entries[0]["spec_id"], spec.id)
+            self.assertEqual(index_entries[0]["status"], "passed")
+            self.assertEqual(index_entries[0]["bundle_path"], f"{slug}/{spec.id}/{run_id}")
+
+    def test_bundle_after_a_failing_spec(self):
+        with tempfile.TemporaryDirectory() as d:
+            project_dir = Path(d) / "project"
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._write_spec(state_dir)
+
+            def failing_run_command(cmd, cwd, log_path, timeout):
+                return self._fake_run_command(cmd, cwd, log_path, timeout,
+                                              code=1, output="boom")
+
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
+                 patch.object(runner, "run_command", side_effect=failing_run_command), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter,
+                                             stack_name="python")
+
+            self.assertEqual(status, "failed")
+            bundle = self._bundle(telemetry_dir, slug, spec.id, run_id)
+
+            self.assertTrue((bundle / "logs" / "attempt-1.verify-0.log").is_file())
+            self.assertEqual((bundle / "spec.md").read_bytes(), spec.path.read_bytes())
+
+            rec = state.record(spec.id)
+            state_record = json.loads((bundle / "state-record.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_record, rec)
+            self.assertEqual(state_record["status"], "failed")
+
+            self.assertTrue((bundle / "settings.json").is_file())
+            index_entries = self._index_lines(telemetry_dir)
+            self.assertEqual(len(index_entries), 1)
+            self.assertEqual(index_entries[0]["status"], "failed")
+
+    def test_bundle_written_even_when_process_spec_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            project_dir = Path(d) / "project"
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._write_spec(state_dir)
+
+            with patch.object(runner, "invoke_agent", side_effect=RuntimeError("boom")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                with self.assertRaises(RuntimeError):
+                    runner.process_spec(spec, ["true"], state, settings, reporter,
+                                        stack_name="python")
+
+            bundle = self._bundle(telemetry_dir, slug, spec.id, run_id)
+            self.assertEqual((bundle / "spec.md").read_bytes(), spec.path.read_bytes())
+
+            rec = state.record(spec.id)
+            state_record = json.loads((bundle / "state-record.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_record, rec)
+            self.assertEqual(state_record["status"], "in_progress")
+            self.assertTrue((bundle / "settings.json").is_file())
+
+            index_entries = self._index_lines(telemetry_dir)
+            self.assertEqual(len(index_entries), 1)
+            self.assertEqual(index_entries[0]["status"], "in_progress")
+
+    def test_two_specs_in_one_run_append_two_index_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            project_dir = Path(d) / "project"
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            telemetry.begin_run(settings)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec1 = self._write_spec(state_dir, "S-1")
+            spec2 = self._write_spec(state_dir, "S-2")
+
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
+                 patch.object(runner, "run_command", side_effect=self._fake_run_command), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                runner.process_spec(spec1, ["true"], state, settings, reporter,
+                                    stack_name="python")
+                runner.process_spec(spec2, ["true"], state, settings, reporter,
+                                    stack_name="python")
+
+            index_entries = self._index_lines(telemetry_dir)
+            self.assertEqual(len(index_entries), 2)
+            self.assertEqual({e["spec_id"] for e in index_entries}, {"S-1", "S-2"})
+
+
 if __name__ == "__main__":
     unittest.main()

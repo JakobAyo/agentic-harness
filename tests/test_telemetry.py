@@ -15,6 +15,7 @@ from unittest.mock import patch
 from harness_core import telemetry
 from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
+from harness_core.specs import Spec
 
 
 def _settings(project_dir: Path, telemetry_dir: Path) -> Settings:
@@ -452,6 +453,361 @@ class NeverRaisesTests(unittest.TestCase):
             telemetry.begin_run(settings)
 
             telemetry.emit("agent_call", bad=object())  # must not raise
+
+
+_SNAPSHOT_KEYS = {
+    "harness_version", "python_version", "platform", "driver",
+    "review_model", "coding_model", "review_panel", "review_enabled",
+    "structure_gate_enabled", "max_attempts", "agent_timeout",
+    "gate_timeout", "max_failure_chars", "stack", "gates",
+    "project_dir", "project_slug", "state_dir", "debug",
+    "debug_confirm", "telemetry_dir", "run_id",
+}
+
+
+class SettingsSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def test_snapshot_has_exactly_the_documented_keys(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            settings = _settings(Path(d) / "project", Path(d) / "telemetry")
+            telemetry.begin_run(settings)
+            snap = telemetry.settings_snapshot(
+                settings, gates=["pytest"], stack="python", review_panel=3)
+
+        self.assertEqual(set(snap), _SNAPSHOT_KEYS)
+
+    def test_snapshot_uses_the_per_spec_gates_stack_and_panel(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            settings = _settings(Path(d) / "project", Path(d) / "telemetry")
+            telemetry.begin_run(settings)
+            snap = telemetry.settings_snapshot(
+                settings, gates=["pytest", "ruff check"], stack="python",
+                review_panel=3)
+
+        self.assertEqual(snap["gates"], ["pytest", "ruff check"])
+        self.assertEqual(snap["stack"], "python")
+        self.assertEqual(snap["review_panel"], 3)
+        self.assertEqual(snap["review_model"], settings.model)
+        self.assertEqual(snap["coding_model"], settings.coding_model)
+        self.assertEqual(snap["project_dir"], str(Path(settings.project_dir).resolve()))
+        self.assertTrue(Path(snap["project_dir"]).is_absolute())
+        self.assertEqual(snap["run_id"], telemetry.current_run_id())
+
+    def test_snapshot_is_credential_free(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, \
+             patch.dict("os.environ", {
+                 "HARNESS_TELEGRAM_TOKEN": "super-secret-token",
+                 "HARNESS_TELEGRAM_CHAT_ID": "chat-id-98765",
+             }):
+            settings = _settings(Path(d) / "project", Path(d) / "telemetry")
+            telemetry.begin_run(settings)
+            snap = telemetry.settings_snapshot(
+                settings, gates=[], stack="python", review_panel=1)
+
+        blob = json.dumps(snap)
+        self.assertNotIn("super-secret-token", blob)
+        self.assertNotIn("chat-id-98765", blob)
+        self.assertNotIn("telegram", blob.lower())
+
+
+class FinalizeSpecBundleTests(unittest.TestCase):
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str = "S-1", title: str = "Do a thing",
+             text: str | None = None) -> Spec:
+        text = text if text is not None else f"## Goal\n\n{spec_id} body text.\n"
+        path = tmp / f"{spec_id}.md"
+        path.write_text(text, encoding="utf-8")
+        return Spec(id=spec_id, title=title, verify=None, body=text, path=path,
+                   content_hash="hash-" + spec_id)
+
+    def test_noop_before_begin_run(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            spec = self._spec(tmp)
+            settings = _settings(tmp / "project", tmp / "telemetry")
+            telemetry.finalize_spec_bundle(
+                spec, {"status": "passed"}, tmp / "logs", settings,
+                gates=[], stack="python", review_panel=1)
+            self.assertFalse((tmp / "telemetry").exists())
+
+    def test_bundle_contains_logs_spec_state_and_settings(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = self._spec(tmp)
+            log_base = tmp / "logs" / spec.id / "run1"
+            log_base.mkdir(parents=True)
+            (log_base / "attempt-1.claude.log").write_text("coder log", encoding="utf-8")
+            (log_base / "attempt-1.diff").write_text("diff", encoding="utf-8")
+
+            rec = {"status": "passed", "attempts": 1, "commit": "abc123",
+                  "content_hash": spec.content_hash,
+                  "attempts_log": [{"attempt": 1, "ok": True}]}
+
+            telemetry.finalize_spec_bundle(
+                spec, rec, log_base, settings,
+                gates=["pytest"], stack="python", review_panel=2)
+
+            bundle = telemetry_dir / slug / spec.id / run_id
+            self.assertEqual((bundle / "logs" / "attempt-1.claude.log").read_text(encoding="utf-8"),
+                            "coder log")
+            self.assertEqual((bundle / "logs" / "attempt-1.diff").read_text(encoding="utf-8"),
+                            "diff")
+            self.assertEqual((bundle / "spec.md").read_bytes(), spec.path.read_bytes())
+
+            state_record = json.loads((bundle / "state-record.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_record, rec)
+
+            settings_json = json.loads((bundle / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(set(settings_json), _SNAPSHOT_KEYS)
+            self.assertEqual(settings_json["gates"], ["pytest"])
+            self.assertEqual(settings_json["stack"], "python")
+            self.assertEqual(settings_json["review_panel"], 2)
+            self.assertNotIn("telegram", json.dumps(settings_json).lower())
+
+    def test_missing_log_base_is_skipped_without_error(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = self._spec(tmp)
+            rec = {"status": "in_progress"}
+
+            telemetry.finalize_spec_bundle(
+                spec, rec, tmp / "does-not-exist", settings,
+                gates=[], stack="python", review_panel=1)
+
+            bundle = telemetry_dir / slug / spec.id / run_id
+            self.assertFalse((bundle / "logs").exists())
+            self.assertTrue((bundle / "spec.md").exists())
+            self.assertTrue((bundle / "state-record.json").exists())
+            self.assertTrue((bundle / "settings.json").exists())
+
+    def test_rerun_overwrites_snapshot_files_and_recopies_logs(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = self._spec(tmp)
+            log_base = tmp / "logs" / spec.id / "run1"
+            log_base.mkdir(parents=True)
+            (log_base / "attempt-1.claude.log").write_text("first", encoding="utf-8")
+
+            telemetry.finalize_spec_bundle(
+                spec, {"status": "failed", "attempts": 1}, log_base, settings,
+                gates=["pytest"], stack="python", review_panel=1)
+
+            # Attempt 2: a new log file appears, and the record now says "passed".
+            (log_base / "attempt-2.claude.log").write_text("second", encoding="utf-8")
+            telemetry.finalize_spec_bundle(
+                spec, {"status": "passed", "attempts": 2}, log_base, settings,
+                gates=["pytest"], stack="python", review_panel=1)
+
+            bundle = telemetry_dir / slug / spec.id / run_id
+            self.assertEqual(
+                (bundle / "logs" / "attempt-1.claude.log").read_text(encoding="utf-8"), "first")
+            self.assertEqual(
+                (bundle / "logs" / "attempt-2.claude.log").read_text(encoding="utf-8"), "second")
+            state_record = json.loads((bundle / "state-record.json").read_text(encoding="utf-8"))
+            self.assertEqual(state_record, {"status": "passed", "attempts": 2})
+
+    def test_new_run_id_never_touches_an_earlier_runs_bundle(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+
+            run_id_1 = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            spec = self._spec(tmp)
+            telemetry.finalize_spec_bundle(
+                spec, {"status": "passed"}, tmp / "no-logs", settings,
+                gates=[], stack="python", review_panel=1)
+
+            run_id_2 = telemetry.begin_run(settings)
+            self.assertNotEqual(run_id_1, run_id_2)
+            telemetry.finalize_spec_bundle(
+                spec, {"status": "failed"}, tmp / "no-logs", settings,
+                gates=[], stack="python", review_panel=1)
+
+            first_record = json.loads(
+                (telemetry_dir / slug / spec.id / run_id_1 / "state-record.json")
+                .read_text(encoding="utf-8"))
+            second_record = json.loads(
+                (telemetry_dir / slug / spec.id / run_id_2 / "state-record.json")
+                .read_text(encoding="utf-8"))
+            self.assertEqual(first_record["status"], "passed")
+            self.assertEqual(second_record["status"], "failed")
+
+    def test_oserror_while_copying_logs_prints_one_warning_and_does_not_raise(self):
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            settings = _settings(tmp / "project", tmp / "telemetry")
+            telemetry.begin_run(settings)
+            spec = self._spec(tmp)
+            log_base = tmp / "logs"
+            log_base.mkdir()
+            (log_base / "attempt-1.claude.log").write_text("x", encoding="utf-8")
+
+            stderr = io.StringIO()
+            with patch.object(telemetry.shutil, "copytree", side_effect=OSError("boom")), \
+                 contextlib.redirect_stderr(stderr):
+                telemetry.finalize_spec_bundle(  # must not raise
+                    spec, {"status": "passed"}, log_base, settings,
+                    gates=[], stack="python", review_panel=1)
+                telemetry.finalize_spec_bundle(  # must not add a 2nd warning
+                    spec, {"status": "passed"}, log_base, settings,
+                    gates=[], stack="python", review_panel=1)
+
+            warnings = [line for line in stderr.getvalue().splitlines()
+                       if line.startswith("[telemetry]")]
+            self.assertEqual(len(warnings), 1)
+
+
+class AppendIndexTests(unittest.TestCase):
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str = "S-1", title: str = "Do a thing") -> Spec:
+        path = tmp / f"{spec_id}.md"
+        path.write_text(f"## Goal\n\n{spec_id}.\n", encoding="utf-8")
+        return Spec(id=spec_id, title=title, verify=None, body="", path=path,
+                   content_hash="hash-" + spec_id)
+
+    def test_noop_before_begin_run(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            spec = self._spec(tmp)
+            settings = _settings(tmp / "project", tmp / "telemetry")
+            telemetry.append_index(spec, {"status": "passed"}, settings)
+            self.assertFalse((tmp / "telemetry" / "index.jsonl").exists())
+
+    def test_appended_line_has_exactly_the_documented_keys(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            spec = self._spec(tmp)
+            rec = {"status": "passed", "attempts": 2, "commit": "deadbeef"}
+
+            telemetry.append_index(spec, rec, settings)
+
+            lines = (telemetry_dir / "index.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            entry = json.loads(lines[0])
+            expected_keys = {
+                "timestamp", "run_id", "project_slug", "project_dir", "spec_id",
+                "spec_title", "status", "attempts", "commit_sha",
+                "harness_version", "bundle_path",
+            }
+            self.assertEqual(set(entry), expected_keys)
+            self.assertEqual(entry["run_id"], run_id)
+            self.assertEqual(entry["project_slug"], slug)
+            self.assertEqual(entry["project_dir"], str(project_dir.resolve()))
+            self.assertEqual(entry["spec_id"], spec.id)
+            self.assertEqual(entry["spec_title"], spec.title)
+            self.assertEqual(entry["status"], "passed")
+            self.assertEqual(entry["attempts"], 2)
+            self.assertEqual(entry["commit_sha"], "deadbeef")
+            self.assertEqual(entry["bundle_path"], f"{slug}/{spec.id}/{run_id}")
+
+    def test_two_specs_append_two_lines(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            telemetry.begin_run(settings)
+            spec1 = self._spec(tmp, "S-1")
+            spec2 = self._spec(tmp, "S-2")
+
+            telemetry.append_index(spec1, {"status": "passed"}, settings)
+            telemetry.append_index(spec2, {"status": "failed"}, settings)
+
+            lines = (telemetry_dir / "index.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            entries = [json.loads(line) for line in lines]
+            self.assertEqual({e["spec_id"] for e in entries}, {"S-1", "S-2"})
+
+    def test_two_projects_append_two_lines_with_different_slugs(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+
+            settings_a = _settings(tmp / "project-a", telemetry_dir)
+            telemetry.begin_run(settings_a)
+            slug_a = telemetry.project_slug(tmp / "project-a")
+            telemetry.append_index(self._spec(tmp, "S-1"), {"status": "passed"}, settings_a)
+
+            settings_b = _settings(tmp / "project-b", telemetry_dir)
+            telemetry.begin_run(settings_b)
+            slug_b = telemetry.project_slug(tmp / "project-b")
+            telemetry.append_index(self._spec(tmp, "S-1"), {"status": "passed"}, settings_b)
+
+            lines = (telemetry_dir / "index.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            entries = [json.loads(line) for line in lines]
+            self.assertNotEqual(slug_a, slug_b)
+            self.assertEqual({e["project_slug"] for e in entries}, {slug_a, slug_b})
+
+    def test_serialization_failure_prints_one_warning_and_does_not_raise(self):
+        import contextlib
+        import io
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            settings = _settings(tmp / "project", tmp / "telemetry")
+            telemetry.begin_run(settings)
+            spec = self._spec(tmp)
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                telemetry.append_index(  # must not raise
+                    spec, {"status": object()}, settings)
+
+            warnings = [line for line in stderr.getvalue().splitlines()
+                       if line.startswith("[telemetry]")]
+            self.assertEqual(len(warnings), 1)
+            self.assertFalse((tmp / "telemetry" / "index.jsonl").exists())
 
 
 if __name__ == "__main__":

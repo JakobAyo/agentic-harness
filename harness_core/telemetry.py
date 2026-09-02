@@ -26,8 +26,10 @@ import importlib
 import inspect
 import json
 import os
+import platform
 import re
 import secrets
+import shutil
 import sys
 import threading
 from datetime import datetime, timezone
@@ -53,10 +55,13 @@ attempt with no progress.
         <spec-id>/
           <run-id>/
             events.jsonl              -- one JSON object per line (see below)
-            logs/                     -- per-attempt agent/gate transcripts
-            attempt-N.diff            -- git diff produced by attempt N
+            logs/                     -- copy of .harness/logs/<spec-id>/<run>/:
+                                         coder/verify/structure/review/commit
+                                         logs, .session.log transcripts,
+                                         attempt-N.diff
             spec.md                   -- the spec text as run
-            state-record.json         -- this spec's final state.json entry
+            state-record.json         -- this spec's state.json entry
+            settings.json             -- effective settings for this spec
         _runs/
           <run-id>/
             events.jsonl              -- events emitted outside any spec
@@ -364,3 +369,120 @@ def emit(event_type: str, *, stage: str | None = None, **fields) -> None:
                 f.write(line + "\n")
         except OSError as e:
             _warn_once(f"could not write event to {path}: {e}")
+
+
+# --------------------------------------------------------------------------- #
+# Spec bundle finalisation & root index
+# --------------------------------------------------------------------------- #
+
+def settings_snapshot(settings, *, gates: list[str], stack: str,
+                      review_panel: int) -> dict:
+    """Credential-free snapshot of the effective settings for one spec run.
+
+    Built entirely from `Settings` fields (which hold no secrets -- Telegram
+    credentials live only in the CLI's argparse namespace) plus
+    `platform.python_version()`, `platform.platform()`, and `__version__`, so
+    it is credential-free by construction. `gates`, `stack`, and
+    `review_panel` are the values actually resolved for this spec (per-spec
+    `verify:`/`review_panel:` can override the run-wide default), not
+    `settings`' own fields. Reused by S-010 for the run-level `run.json`.
+    """
+    return {
+        "harness_version": __version__,
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "driver": getattr(settings.driver, "name", None),
+        "review_model": settings.review_model,
+        "coding_model": settings.coding_model,
+        "review_panel": review_panel,
+        "review_enabled": settings.review_enabled,
+        "structure_gate_enabled": settings.structure_gate_enabled,
+        "max_attempts": settings.max_attempts,
+        "agent_timeout": settings.agent_timeout,
+        "gate_timeout": settings.gate_timeout,
+        "max_failure_chars": settings.max_failure_chars,
+        "stack": stack,
+        "gates": list(gates),
+        "project_dir": str(Path(settings.project_dir).resolve()),
+        "project_slug": project_slug(settings.project_dir),
+        "state_dir": str(settings.state_dir),
+        "debug": settings.debug,
+        "debug_confirm": settings.debug_confirm,
+        "telemetry_dir": (str(settings.telemetry_dir)
+                          if settings.telemetry_dir is not None else None),
+        "run_id": _run_id,
+    }
+
+
+def finalize_spec_bundle(spec, rec: dict, log_base: Path, settings, *,
+                         gates: list[str], stack: str, review_panel: int) -> None:
+    """Make this spec's telemetry directory a self-contained bundle: copy
+    `log_base` (this run's `.harness/logs/<spec-id>/<run>/`) to `logs/`,
+    and snapshot the spec text, its `state.json` record, and the effective
+    settings alongside `events.jsonl`.
+
+    A no-op before `begin_run` (nothing is written when no run is active).
+    Idempotent: re-running for the same bundle overwrites the snapshot files
+    and re-copies logs without error (`shutil.copytree(..., dirs_exist_ok=True)`).
+    Best-effort: an `OSError` prints at most one warning and never raises.
+    """
+    with _lock:
+        run_id, root, slug = _run_id, _root, _slug
+    if run_id is None:
+        return
+
+    bundle = root / slug / spec.id / run_id
+    try:
+        bundle.mkdir(parents=True, exist_ok=True)
+        if log_base.is_dir():
+            shutil.copytree(log_base, bundle / "logs", dirs_exist_ok=True)
+        bundle_spec = bundle / "spec.md"
+        bundle_spec.write_bytes(spec.path.read_bytes())
+        (bundle / "state-record.json").write_text(
+            json.dumps(rec, indent=2), encoding="utf-8")
+        snapshot = settings_snapshot(settings, gates=gates, stack=stack,
+                                     review_panel=review_panel)
+        (bundle / "settings.json").write_text(
+            json.dumps(snapshot, indent=2), encoding="utf-8")
+    except OSError as e:
+        _warn_once(f"could not finalize telemetry bundle for {spec.id}: {e}")
+
+
+def append_index(spec, rec: dict, settings) -> None:
+    """Append one line to `<root>/index.jsonl` describing this spec's
+    finalised bundle, so bundles across every project stay discoverable from
+    one file. A no-op before `begin_run`. Best-effort: an `OSError` or a
+    non-serialisable value prints at most one warning and never raises.
+    """
+    with _lock:
+        run_id, root, slug = _run_id, _root, _slug
+    if run_id is None:
+        return
+
+    bundle = root / slug / spec.id / run_id
+    entry = {
+        "timestamp": _timestamp(),
+        "run_id": run_id,
+        "project_slug": slug,
+        "project_dir": str(Path(settings.project_dir).resolve()),
+        "spec_id": spec.id,
+        "spec_title": spec.title,
+        "status": rec.get("status"),
+        "attempts": rec.get("attempts"),
+        "commit_sha": rec.get("commit"),
+        "harness_version": __version__,
+        "bundle_path": bundle.relative_to(root).as_posix(),
+    }
+    try:
+        line = json.dumps(entry)
+    except (TypeError, ValueError) as e:
+        _warn_once(f"could not serialize index entry for {spec.id}: {e}")
+        return
+
+    path = root / "index.jsonl"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError as e:
+        _warn_once(f"could not write index entry to {path}: {e}")
