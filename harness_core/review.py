@@ -21,6 +21,7 @@ from typing import NamedTuple
 from .agent import invoke_agent
 from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .specs import Spec, select_sections, split_sections
+from . import telemetry
 
 VERDICT_PREFIX = "VERDICT:"
 
@@ -194,6 +195,30 @@ def confirm_missing_verdict(spec: Spec, reviewer_label: str, debug: bool,
         return _read_yes_no(prompt)
 
 
+def _emit_verdict_event(*, lens: str | None, panel_index: int, panel_size: int,
+                        passed: bool, raw_verdict: bool | None,
+                        agent_ok: bool | None, debug_confirmed: bool,
+                        feedback: str | None, log_path: Path) -> None:
+    """Emit one `verdict` event for a single acceptance reviewer. Never
+    raises -- a failure here must never change what the reviewer returns."""
+    try:
+        telemetry.emit(
+            "verdict",
+            reviewer_kind="acceptance",
+            lens=lens,
+            panel_index=panel_index,
+            panel_size=panel_size,
+            passed=passed,
+            raw_verdict=raw_verdict,
+            agent_ok=agent_ok,
+            debug_confirmed=debug_confirmed,
+            feedback_chars=len(feedback or ""),
+            log_path=str(log_path.resolve()),
+        )
+    except Exception:
+        pass
+
+
 def _log_debug_confirmation(log_path: Path, note: str) -> None:
     """Append the developer's debug-prompt decision to the step's own log, so
     a verdict supplied by a human is visible there rather than laundered into
@@ -211,6 +236,8 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
                          debug: bool = False,
                          terminal: str | None = None,
                          debug_confirm: bool = False,
+                         panel_index: int = 1,
+                         panel_size: int = 1,
                          ) -> tuple[bool, str | None, bool | None]:
     """Run one reviewer. Returns (met, feedback, verdict), feedback untruncated.
 
@@ -226,6 +253,10 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     a missing verdict is a chance to ask the developer directly instead of
     defaulting to "not met" -- see :func:`confirm_missing_verdict`. A verdict
     the reviewer itself gave (PASS or FAIL) is never second-guessed.
+
+    Also emits one `verdict` telemetry event for this reviewer, carrying
+    ``panel_index``/``panel_size`` (both default to 1 for a single-reviewer
+    panel) and whether the debug-confirm prompt actually supplied an answer.
     """
     ok, result_text = invoke_agent(
         build_review_prompt(spec, lens), project_dir, model,
@@ -233,30 +264,39 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
         debug=debug, terminal=terminal, stage="acceptance",
     )
     verdict = parse_verdict(result_text)
+    debug_confirmed = False
+
     if verdict is True:
-        return True, None, verdict
+        met, feedback = True, None
+    else:
+        feedback = (result_text or "").strip()
+        if not ok:
+            feedback = ("(the reviewer agent itself errored; see its log -- treating "
+                        "the spec as not yet accepted)\n\n" + feedback)
+        elif verdict is None:
+            feedback = ("(the reviewer did not emit a clear VERDICT line; treating "
+                        "the spec as not yet accepted)\n\n" + feedback)
 
-    feedback = (result_text or "").strip()
-    if not ok:
-        feedback = ("(the reviewer agent itself errored; see its log -- treating "
-                    "the spec as not yet accepted)\n\n" + feedback)
-    elif verdict is None:
-        feedback = ("(the reviewer did not emit a clear VERDICT line; treating "
-                    "the spec as not yet accepted)\n\n" + feedback)
+        met = False
+        if verdict is None:
+            label = f"acceptance reviewer ({_lens_label(lens)})" if lens else "acceptance reviewer"
+            confirmed = confirm_missing_verdict(spec, label, debug, debug_confirm)
+            if confirmed is not None:
+                debug_confirmed = True
+                note = ("developer confirmed PASS at the debug prompt" if confirmed
+                        else "developer confirmed FAIL at the debug prompt")
+                _log_debug_confirmation(log_path, note)
+                if confirmed:
+                    met, feedback = True, None
+                else:
+                    feedback = f"({note})\n\n{feedback}"
 
-    if verdict is None:
-        label = f"acceptance reviewer ({_lens_label(lens)})" if lens else "acceptance reviewer"
-        confirmed = confirm_missing_verdict(spec, label, debug, debug_confirm)
-        if confirmed is not None:
-            note = ("developer confirmed PASS at the debug prompt" if confirmed
-                    else "developer confirmed FAIL at the debug prompt")
-            _log_debug_confirmation(log_path, note)
-            if confirmed:
-                return True, None, verdict
-            feedback = f"({note})\n\n{feedback}"
-            return False, feedback, verdict
-
-    return False, feedback, verdict
+    _emit_verdict_event(lens=_lens_label(lens) if lens else None,
+                        panel_index=panel_index, panel_size=panel_size,
+                        passed=met, raw_verdict=verdict, agent_ok=ok,
+                        debug_confirmed=debug_confirmed, feedback=feedback,
+                        log_path=log_path)
+    return met, feedback, verdict
 
 
 def _panel_log_path(log_path: Path, index: int) -> Path:
@@ -295,9 +335,17 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
         try:
             ok, fb, verdict = _run_single_reviewer(spec, project_dir, model, bin,
                                                     driver, rlog, timeout, lens,
-                                                    debug, terminal, debug_confirm)
+                                                    debug, terminal, debug_confirm,
+                                                    panel_index=i + 1, panel_size=panel_size)
         except Exception as exc:
             ok, fb, verdict = False, f"(reviewer raised an unexpected exception: {exc})", None
+            # _run_single_reviewer emits its own verdict event on every normal
+            # path; an exception escaping it (or its setup) skips that, so the
+            # panel's event count would fall short of panel_size without this.
+            _emit_verdict_event(lens=_lens_label(lens) if lens else None,
+                                panel_index=i + 1, panel_size=panel_size,
+                                passed=ok, raw_verdict=verdict, agent_ok=False,
+                                debug_confirmed=False, feedback=fb, log_path=rlog)
         return ok, fb, _lens_label(lens) if lens else None, rlog, verdict
 
     with ThreadPoolExecutor(max_workers=panel_size) as executor:

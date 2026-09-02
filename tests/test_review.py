@@ -13,9 +13,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
 from harness_core.review import build_review_prompt, parse_verdict, review_acceptance
 from harness_core.specs import Spec
+from harness_core import telemetry
 
 _SPEC = Spec(id="S-000", title="dummy", verify=None, body="body",
             path=Path("/tmp/dummy.md"), content_hash="deadbeef")
@@ -588,6 +590,156 @@ class InvokeAgentStageTests(unittest.TestCase):
                                   "claude", ClaudeDriver(), log_path)
 
             self.assertEqual(mock_invoke.call_args.kwargs["stage"], "acceptance")
+
+
+def _telemetry_settings(project_dir: Path, telemetry_dir: Path) -> Settings:
+    return Settings(
+        specs=Path("/tmp/specs"),
+        project_dir=project_dir,
+        state_dir=project_dir / ".harness",
+        logs_root=project_dir / ".harness" / "logs",
+        model="review-model",
+        coding_model="coding-model",
+        review_enabled=True,
+        review_panel=1,
+        structure_gate_enabled=False,
+        max_attempts=1,
+        driver=ClaudeDriver(),
+        claude_bin="claude",
+        package_manager="auto",
+        stack="auto",
+        min_coverage=0,
+        verify_override=None,
+        max_failure_chars=8000,
+        agent_timeout=60,
+        gate_timeout=60,
+        debug=False,
+        terminal="x-terminal-emulator",
+        debug_confirm=False,
+        telemetry_dir=telemetry_dir,
+    )
+
+
+class VerdictTelemetryTests(unittest.TestCase):
+    """Spec S-007: `review_acceptance` emits one `verdict` event per panel
+    member, distinguishing an explicit FAIL from no usable verdict, and
+    still emitting a full panel of events when a reviewer raises."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.project_dir = Path(self._tmpdir.name) / "project"
+        self.project_dir.mkdir()
+        self.telemetry_dir = Path(self._tmpdir.name) / "telemetry"
+        self.log_path = self.project_dir / "attempt-1.review.log"
+
+    def _events(self) -> list[dict]:
+        run_id = telemetry.current_run_id()
+        slug = telemetry.project_slug(self.project_dir)
+        path = self.telemetry_dir / slug / "_runs" / run_id / "events.jsonl"
+        if not path.is_file():
+            return []
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return [e for e in events if e["event_type"] == "verdict"]
+
+    def _begin_run(self) -> None:
+        telemetry.begin_run(_telemetry_settings(self.project_dir, self.telemetry_dir))
+
+    def test_panel_of_three_emits_three_events_in_panel_order(self):
+        self._begin_run()
+        with patch("harness_core.agent.run_capped",
+                   side_effect=_fake_run_capped_for([
+                       (True, "ok\nVERDICT: PASS"),
+                       (True, "bad\nVERDICT: FAIL"),
+                       (True, "ok\nVERDICT: PASS"),
+                   ])):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=3,
+            )
+
+        events = sorted(self._events(), key=lambda e: e["panel_index"])
+        self.assertEqual(len(events), 3)
+        self.assertEqual([e["panel_index"] for e in events], [1, 2, 3])
+        self.assertEqual([e["panel_size"] for e in events], [3, 3, 3])
+        self.assertEqual([e["lens"] for e in events],
+                         ["correctness", "test quality", "scope"])
+        self.assertTrue(all(e["reviewer_kind"] == "acceptance" for e in events))
+        self.assertEqual([e["passed"] for e in events], [True, False, True])
+        self.assertEqual([e["raw_verdict"] for e in events], [True, False, True])
+        self.assertTrue(all(e["agent_ok"] for e in events))
+        self.assertTrue(all(e["debug_confirmed"] is False for e in events))
+        self.assertEqual(events[0]["feedback_chars"], 0)  # PASS -> no feedback
+        self.assertGreater(events[1]["feedback_chars"], 0)  # FAIL -> feedback text
+        self.assertEqual(
+            [Path(e["log_path"]).name for e in events],
+            ["attempt-1.review.r1.log", "attempt-1.review.r2.log", "attempt-1.review.r3.log"],
+        )
+
+    def test_raw_verdict_null_is_distinct_from_explicit_fail(self):
+        self._begin_run()
+        with patch("harness_core.agent.run_capped",
+                   side_effect=_fake_run_capped_for([
+                       (True, "bad\nVERDICT: FAIL"),
+                       (True, "rambling notes, no verdict line"),
+                   ])):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=2,
+            )
+
+        events = {e["lens"]: e for e in self._events()}
+        self.assertFalse(events["correctness"]["passed"])
+        self.assertEqual(events["correctness"]["raw_verdict"], False)
+        self.assertFalse(events["test quality"]["passed"])
+        self.assertIsNone(events["test quality"]["raw_verdict"])
+
+    def test_exception_in_one_reviewer_still_yields_panel_size_events(self):
+        self._begin_run()
+
+        def fake_invoke(prompt, *args, **kwargs):
+            if "test quality" in prompt:
+                raise RuntimeError("boom")
+            return True, "ok\nVERDICT: PASS"
+
+        with patch("harness_core.review.invoke_agent", side_effect=fake_invoke):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=3,
+            )
+
+        events = sorted(self._events(), key=lambda e: e["panel_index"])
+        self.assertEqual(len(events), 3)
+        failed = next(e for e in events if e["lens"] == "test quality")
+        self.assertFalse(failed["passed"])
+        self.assertIsNone(failed["raw_verdict"])
+        self.assertFalse(failed["agent_ok"])
+        self.assertFalse(failed["debug_confirmed"])
+        self.assertGreater(failed["feedback_chars"], 0)
+
+        others = [e for e in events if e["lens"] != "test quality"]
+        self.assertTrue(all(e["passed"] for e in others))
+        self.assertTrue(all(e["agent_ok"] for e in others))
+
+    def test_debug_confirmed_true_when_developer_answers_the_prompt(self):
+        self._begin_run()
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, "rambling, forgot to vote")), \
+             patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", return_value="y"):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=1, debug=True, debug_confirm=True,
+            )
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0]["debug_confirmed"])
+        self.assertTrue(events[0]["passed"])
+        self.assertIsNone(events[0]["raw_verdict"])
 
 
 if __name__ == "__main__":
