@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -54,6 +55,55 @@ def changed_paths(project_dir: Path) -> dict[str, str]:
             if p:
                 result.setdefault(p, "A")
     return result
+
+
+def working_tree_diff(project_dir: Path) -> str:
+    """Plain-text diff of the working tree against HEAD: tracked changes
+    (`git diff --no-color HEAD`) followed by the full content of every
+    untracked, non-ignored file rendered as a diff against `/dev/null`.
+    Returns `""` when there is nothing to show. Never raises on a diff
+    "failure" from `--no-index` (exit 1 just means "differs", not an error).
+    """
+    parts: list[str] = []
+    tracked = subprocess.run(
+        ["git", "diff", "--no-color", "HEAD"],
+        cwd=str(project_dir), capture_output=True, text=True, errors="replace",
+    )
+    if tracked.stdout:
+        parts.append(tracked.stdout)
+
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=str(project_dir), capture_output=True, text=True, errors="replace",
+    )
+    for path in untracked.stdout.splitlines():
+        path = path.strip()
+        if not path:
+            continue
+        r = subprocess.run(
+            ["git", "diff", "--no-index", "--no-color", "--", "/dev/null", path],
+            cwd=str(project_dir), capture_output=True, text=True, errors="replace",
+        )
+        if r.stdout:
+            parts.append(r.stdout)
+    return "".join(parts)
+
+
+def tree_fingerprint(project_dir: Path) -> dict[str, str]:
+    """Map every path `changed_paths` reports (tracked-vs-HEAD or untracked)
+    to a SHA-256 hex digest of its current bytes, or `"deleted"` if the path
+    no longer exists on disk -- so a before/after coder step comparison is a
+    plain dict comparison.
+    """
+    fingerprint: dict[str, str] = {}
+    for path in changed_paths(project_dir):
+        try:
+            data = (project_dir / path).read_bytes()
+        except OSError:
+            fingerprint[path] = "deleted"
+            continue
+        fingerprint[path] = hashlib.sha256(data).hexdigest()
+    return fingerprint
 
 
 def git_commit(project_dir: Path, message: str, spec_id: str, model: str,

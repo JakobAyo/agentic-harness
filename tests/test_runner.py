@@ -1283,5 +1283,350 @@ class TelemetryTests(unittest.TestCase):
             self.assertIsNone(telemetry._attempt)
 
 
+class AttemptEndDiffAndSignalTests(unittest.TestCase):
+    """Spec S-008: after every coder step the harness writes a plain diff of
+    the target project's working tree and records per-attempt no-progress
+    signals (files touched, failure-report hash/similarity) on one
+    `attempt_end` telemetry event."""
+
+    def _make_settings(self, project_dir: Path, state_dir: Path, telemetry_dir: Path,
+                       max_attempts: int = 1) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            structure_gate_enabled=False,
+            max_attempts=max_attempts,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
+            debug_confirm=False,
+            telemetry_dir=telemetry_dir,
+        )
+
+    def _events(self, telemetry_dir: Path, slug: str, spec_id: str, run_id: str) -> list[dict]:
+        path = telemetry_dir / slug / spec_id / run_id / "events.jsonl"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_diff_file_contains_a_tracked_and_an_untracked_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            def fake_invoke_agent(prompt, proj, model, *, access, bin, driver,
+                                  log_path, timeout, log_composition=False,
+                                  debug=False, terminal=None, stage=None):
+                (proj / "README.md").write_text("changed\n", encoding="utf-8")
+                (proj / "new.txt").write_text("brand new\n", encoding="utf-8")
+                return True, ""
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            diff_path = next((state_dir / "logs" / "S-1").rglob("attempt-1.diff"))
+            content = diff_path.read_text(encoding="utf-8")
+            self.assertIn("README.md", content)
+            self.assertIn("-hello", content)
+            self.assertIn("+changed", content)
+            self.assertIn("new.txt", content)
+            self.assertIn("brand new", content)
+
+    def test_diff_truncated_at_the_cap_with_marker_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            def fake_invoke_agent(prompt, proj, model, *, access, bin, driver,
+                                  log_path, timeout, log_composition=False,
+                                  debug=False, terminal=None, stage=None):
+                (proj / "big.txt").write_text("x" * 6_000_000, encoding="utf-8")
+                return True, ""
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            diff_path = next((state_dir / "logs" / "S-1").rglob("attempt-1.diff"))
+            data = diff_path.read_bytes()
+            self.assertLessEqual(len(data), runner._DIFF_CAP_BYTES)
+            self.assertTrue(data.decode("utf-8").endswith(runner._DIFF_TRUNCATION_LINE))
+
+    def test_no_diff_file_and_null_related_fields_outside_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            project_dir = Path("/tmp/project")
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            logs_dir = state_dir / "logs"
+            self.assertFalse(logs_dir.exists() and any(logs_dir.rglob("attempt-1.diff")))
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            attempt_end = next(e for e in events if e["event_type"] == "attempt_end")
+            self.assertIsNone(attempt_end["diff_path"])
+            self.assertIsNone(attempt_end["files_changed_by_coder"])
+
+    def test_files_changed_by_coder_counts_zero_one_and_two(self):
+        cases = [
+            ("zero", lambda proj: None, 0),
+            ("one", lambda proj: (proj / "a.txt").write_text("a", encoding="utf-8"), 1),
+            ("two", lambda proj: [(proj / n).write_text(n, encoding="utf-8")
+                                  for n in ("a.txt", "b.txt")], 2),
+        ]
+        for name, mutate, expected in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    project_dir = Path(tmp) / "project"
+                    project_dir.mkdir()
+                    state_dir = Path(tmp) / "state"
+                    telemetry_dir = Path(tmp) / "telemetry"
+                    _init_repo(project_dir)
+
+                    def fake_invoke_agent(prompt, proj, model, *, access, bin, driver,
+                                          log_path, timeout, log_composition=False,
+                                          debug=False, terminal=None, stage=None,
+                                          _mutate=mutate):
+                        _mutate(proj)
+                        return True, ""
+
+                    settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+                    run_id = telemetry.begin_run(settings)
+                    slug = telemetry.project_slug(project_dir)
+                    state = State.load(settings.state_path)
+                    reporter = MagicMock()
+                    spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                               path=state_dir / "S-1.md", content_hash="hash")
+
+                    with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
+                         patch.object(runner, "run_command", return_value=(0, "ok")), \
+                         patch.object(runner, "git_commit", return_value=None):
+                        runner.process_spec(spec, ["true"], state, settings, reporter)
+
+                    events = self._events(telemetry_dir, slug, spec.id, run_id)
+                    attempt_end = next(e for e in events if e["event_type"] == "attempt_end")
+                    self.assertEqual(attempt_end["files_changed_by_coder"], expected)
+
+    def test_identical_failure_across_attempts_differing_only_in_digits_and_ansi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                if "attempt-1." in log_path.name:
+                    return (1, "\x1b[31mFAILED\x1b[0m tests/test_x.py:12 (0.5s)")
+                return (1, "\x1b[31mFAILED\x1b[0m tests/test_x.py:99 (3.1s)")
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir,
+                                           max_attempts=2)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            attempt_ends = sorted((e for e in events if e["event_type"] == "attempt_end"),
+                                  key=lambda e: e["attempt"])
+            self.assertEqual(len(attempt_ends), 2)
+            first, second = attempt_ends
+            self.assertIsNotNone(first["failure_report_hash"])
+            self.assertEqual(first["failure_report_hash"], second["failure_report_hash"])
+            self.assertTrue(second["identical_to_previous"])
+            self.assertEqual(second["failure_similarity_to_previous"], 1.0)
+
+    def test_genuinely_different_failure_differs_in_hash_and_similarity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                if "attempt-1." in log_path.name:
+                    return (1, "AssertionError: expected 1 got 2")
+                return (1, "TypeError: cannot concatenate str and int")
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir,
+                                           max_attempts=2)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            attempt_ends = sorted((e for e in events if e["event_type"] == "attempt_end"),
+                                  key=lambda e: e["attempt"])
+            first, second = attempt_ends
+            self.assertNotEqual(first["failure_report_hash"], second["failure_report_hash"])
+            self.assertFalse(second["identical_to_previous"])
+            self.assertLess(second["failure_similarity_to_previous"], 1.0)
+
+    def test_null_signals_on_the_first_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir,
+                                           max_attempts=1)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(1, "boom")):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            attempt_end = next(e for e in events if e["event_type"] == "attempt_end")
+            self.assertIsNotNone(attempt_end["failure_report_hash"])
+            self.assertIsNone(attempt_end["failure_similarity_to_previous"])
+            self.assertIsNone(attempt_end["identical_to_previous"])
+
+    def test_null_signals_on_a_passing_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            attempt_end = next(e for e in events if e["event_type"] == "attempt_end")
+            self.assertTrue(attempt_end["passed"])
+            self.assertIsNone(attempt_end["failure_report_hash"])
+            self.assertIsNone(attempt_end["failure_similarity_to_previous"])
+            self.assertIsNone(attempt_end["identical_to_previous"])
+
+    def test_attempt_end_event_shape_on_a_passing_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            def fake_invoke_agent(prompt, proj, model, *, access, bin, driver,
+                                  log_path, timeout, log_composition=False,
+                                  debug=False, terminal=None, stage=None):
+                (proj / "a.txt").write_text("a", encoding="utf-8")
+                return True, ""
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            attempt_end = next(e for e in events if e["event_type"] == "attempt_end")
+
+            self.assertEqual(attempt_end["attempt"], 1)
+            self.assertTrue(attempt_end["coder_ok"])
+            self.assertTrue(attempt_end["gates_ok"])
+            self.assertIsNone(attempt_end["structure_ok"])
+            self.assertIsNone(attempt_end["review_ok"])
+            self.assertTrue(attempt_end["passed"])
+            self.assertEqual(attempt_end["failed_cmds"], [])
+            self.assertIsInstance(attempt_end["attempt_wall_s"], float)
+            self.assertEqual(attempt_end["files_changed_by_coder"], 1)
+
+            diff_file = next((state_dir / "logs" / "S-1").rglob("attempt-1.diff"))
+            self.assertEqual(Path(attempt_end["diff_path"]), diff_file.resolve())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -310,6 +310,92 @@ class PromptTemplateHashTests(unittest.TestCase):
         self.assertIsNone(telemetry.prompt_template_hash(None))
 
 
+class NormalizeFailureReportTests(unittest.TestCase):
+    """Spec S-008: normalisation strips ANSI, lower-cases, collapses digit
+    runs to a single `0`, and collapses whitespace, so reports differing only
+    in timestamps/durations/line-numbers/colour compare equal."""
+
+    def test_ansi_escapes_are_stripped(self):
+        text = "\x1b[31mFAILED\x1b[0m tests/test_foo.py::test_bar"
+        self.assertNotIn("\x1b", telemetry.normalize_failure_report(text))
+
+    def test_lower_cased(self):
+        self.assertEqual(telemetry.normalize_failure_report("FAILED Test"),
+                         "failed test")
+
+    def test_digit_runs_collapse_to_a_single_zero(self):
+        text = "line 42, took 12.345s, 7 tests failed"
+        normalized = telemetry.normalize_failure_report(text)
+        self.assertEqual(normalized, "line 0, took 0.0s, 0 tests failed")
+
+    def test_whitespace_collapsed_to_single_spaces(self):
+        text = "line1\n\n   line2\t\tline3"
+        normalized = telemetry.normalize_failure_report(text)
+        self.assertNotIn("  ", normalized)
+        self.assertNotIn("\n", normalized)
+        self.assertNotIn("\t", normalized)
+
+    def test_reports_differing_only_in_volatile_details_normalise_identically(self):
+        a = "\x1b[31mFAILED\x1b[0m at 2026-01-01T10:00:00 line 42 (took 1.2s)"
+        b = "\x1b[31mFAILED\x1b[0m at 2026-06-15T08:30:12 line 99 (took 3.7s)"
+        self.assertEqual(telemetry.normalize_failure_report(a),
+                         telemetry.normalize_failure_report(b))
+
+
+class FailureSignatureTests(unittest.TestCase):
+    def test_no_report_yields_none_none(self):
+        self.assertEqual(telemetry.failure_signature(None), (None, None))
+        self.assertEqual(telemetry.failure_signature(""), (None, None))
+
+    def test_hash_is_a_stable_sha256_hex_digest(self):
+        normalized, digest = telemetry.failure_signature("boom at line 5")
+        self.assertEqual(normalized, "boom at line 0")
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+        self.assertEqual(telemetry.failure_signature("boom at line 5")[1], digest)
+
+    def test_reports_differing_only_in_digits_and_ansi_hash_identically(self):
+        first = "\x1b[31mFAILED\x1b[0m tests/test_x.py:12 (0.5s)"
+        second = "\x1b[31mFAILED\x1b[0m tests/test_x.py:99 (3.1s)"
+        _, hash1 = telemetry.failure_signature(first)
+        _, hash2 = telemetry.failure_signature(second)
+        self.assertEqual(hash1, hash2)
+
+    def test_genuinely_different_failures_hash_differently(self):
+        _, hash1 = telemetry.failure_signature("AssertionError: expected 1 got 2")
+        _, hash2 = telemetry.failure_signature("TypeError: cannot concatenate")
+        self.assertNotEqual(hash1, hash2)
+
+
+class SimilarityTests(unittest.TestCase):
+    def test_none_when_previous_is_missing(self):
+        self.assertIsNone(telemetry.similarity(None, "some report"))
+
+    def test_none_when_current_is_missing(self):
+        self.assertIsNone(telemetry.similarity("some report", None))
+
+    def test_none_when_both_missing(self):
+        self.assertIsNone(telemetry.similarity(None, None))
+
+    def test_identical_text_scores_1_0(self):
+        self.assertEqual(telemetry.similarity("same failure text", "same failure text"), 1.0)
+
+    def test_result_is_within_bounds(self):
+        score = telemetry.similarity("assertion error in foo", "type error in bar baz")
+        self.assertGreaterEqual(score, 0.0)
+        self.assertLessEqual(score, 1.0)
+
+    def test_very_different_text_scores_below_1(self):
+        score = telemetry.similarity("completely unrelated alpha", "totally different beta")
+        self.assertLess(score, 1.0)
+
+    def test_caps_comparison_to_the_last_20000_characters(self):
+        # A shared 20,000-char tail with wildly different heads still scores 1.0.
+        tail = "shared tail content " * 1000
+        a = "a" * 30000 + tail
+        b = "b" * 30000 + tail
+        self.assertEqual(telemetry.similarity(a, b), 1.0)
+
+
 class NeverRaisesTests(unittest.TestCase):
     def setUp(self):
         telemetry.reset_for_tests()

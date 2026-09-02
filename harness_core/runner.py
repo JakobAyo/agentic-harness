@@ -11,7 +11,10 @@ from .commands import run_command
 from .config import Settings
 from .docs import update_changelog, update_readme_best_effort
 from .environment import resolve_profile
-from .git import current_branch, git_commit, is_git_repo, merge_branch, switch_branch
+from .git import (
+    current_branch, git_commit, is_git_repo, merge_branch, switch_branch,
+    tree_fingerprint, working_tree_diff,
+)
 from .reporter import Reporter
 from .review import review_acceptance
 from .state import State
@@ -63,6 +66,40 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
     return False, "\n\n---\n\n".join(sections), failed_cmds
 
 
+_DIFF_CAP_BYTES = 5_000_000
+_DIFF_TRUNCATION_LINE = "[HARNESS: diff truncated at 5000000 bytes]\n"
+
+
+def _cap_diff_text(text: str) -> str:
+    """Cut `text` to `_DIFF_CAP_BYTES` UTF-8 bytes, ending with a truncation
+    marker line when it was too long."""
+    data = text.encode("utf-8", errors="replace")
+    if len(data) <= _DIFF_CAP_BYTES:
+        return text
+    marker = _DIFF_TRUNCATION_LINE.encode("utf-8")
+    kept = data[: _DIFF_CAP_BYTES - len(marker)]
+    return kept.decode("utf-8", errors="ignore") + _DIFF_TRUNCATION_LINE
+
+
+def _write_attempt_diff(project_dir: Path, diff_path: Path) -> Path | None:
+    """Best-effort: write `diff_path` with the coder's working-tree diff
+    against HEAD, capped at `_DIFF_CAP_BYTES`. `None` on any failure."""
+    try:
+        diff_path.parent.mkdir(parents=True, exist_ok=True)
+        diff_path.write_text(_cap_diff_text(working_tree_diff(project_dir)),
+                             encoding="utf-8")
+        return diff_path
+    except Exception:
+        return None
+
+
+def _files_changed(before: dict[str, str], after: dict[str, str]) -> int:
+    """Count paths whose fingerprint differs (added, removed, or modified)
+    between two `tree_fingerprint` snapshots."""
+    keys = set(before) | set(after)
+    return sum(1 for k in keys if before.get(k) != after.get(k))
+
+
 def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
                        commit: str | None, spec_t0: float,
                        failed_cmds: list[str], structure_ok: bool | None,
@@ -110,10 +147,26 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         failed_cmds: list[str] = []
         structure_ok: bool | None = None
         review_ok: bool | None = None
+        prev_normalized_report: str | None = None
+        prev_report_hash: str | None = None
         for attempt in range(1, settings.max_attempts + 1):
             telemetry.set_attempt(attempt)
             reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
+            attempt_t0 = time.monotonic()
             claude_log = log_base / f"attempt-{attempt}.claude.log"
+
+            # Fingerprint the working tree immediately before/after the coder
+            # step so `files_changed_by_coder` reflects only its own work,
+            # not what the gates build afterwards. Best-effort throughout:
+            # a failure here must never affect the retry loop.
+            project_is_git = is_git_repo(settings.project_dir)
+            before_fp: dict[str, str] | None = None
+            if project_is_git:
+                try:
+                    before_fp = tree_fingerprint(settings.project_dir)
+                except Exception:
+                    before_fp = None
+
             t0 = time.monotonic()
             ok_agent, _ = invoke_agent(
                 build_prompt(spec, failure_history,
@@ -126,10 +179,23 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             )
             reporter.model_done(ok_agent, time.monotonic() - t0, claude_log)
 
+            diff_path: str | None = None
+            files_changed_by_coder: int | None = None
+            if project_is_git:
+                try:
+                    after_fp = tree_fingerprint(settings.project_dir)
+                    files_changed_by_coder = _files_changed(before_fp or {}, after_fp)
+                except Exception:
+                    files_changed_by_coder = None
+                written = _write_attempt_diff(
+                    settings.project_dir, log_base / f"attempt-{attempt}.diff")
+                diff_path = str(written.resolve()) if written else None
+
             verify_ok, failure_report, failed_cmds = _run_gates(
                 verify_cmds, settings.project_dir, log_base, attempt,
                 settings.gate_timeout, reporter,
             )
+            gates_ok = verify_ok
 
             # Structure gate: once the command gates are green, check the coder
             # followed the spec's `## Files` plan (right file edited in place, no
@@ -197,6 +263,32 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 "failed_cmds": failed_cmds, "structure_ok": structure_ok,
                 "review_ok": review_ok, "claude_log": str(claude_log),
             })
+
+            normalized_report, report_hash = telemetry.failure_signature(failure_report)
+            similarity_to_prev = telemetry.similarity(prev_normalized_report,
+                                                       normalized_report)
+            identical_to_prev = (
+                None if report_hash is None or prev_report_hash is None
+                else report_hash == prev_report_hash
+            )
+            try:
+                telemetry.emit(
+                    "attempt_end",
+                    attempt=attempt, coder_ok=ok_agent, gates_ok=gates_ok,
+                    structure_ok=structure_ok, review_ok=review_ok,
+                    passed=verify_ok, failed_cmds=failed_cmds,
+                    attempt_wall_s=time.monotonic() - attempt_t0,
+                    diff_path=diff_path,
+                    files_changed_by_coder=files_changed_by_coder,
+                    failure_report_chars=(len(failure_report)
+                                          if failure_report is not None else None),
+                    failure_report_hash=report_hash,
+                    failure_similarity_to_previous=similarity_to_prev,
+                    identical_to_previous=identical_to_prev,
+                )
+            except Exception:
+                pass
+            prev_normalized_report, prev_report_hash = normalized_report, report_hash
 
             if verify_ok:
                 commit = None

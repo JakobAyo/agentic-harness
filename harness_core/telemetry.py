@@ -26,10 +26,12 @@ import importlib
 import inspect
 import json
 import os
+import re
 import secrets
 import sys
 import threading
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from . import __version__
@@ -262,6 +264,51 @@ def prompt_template_hash(stage: str | None) -> str | None:
     module_name, func_name = target
     fn = getattr(importlib.import_module(module_name), func_name)
     return hashlib.sha256(inspect.getsource(fn).encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------- #
+# Failure-report normalisation & similarity (attempt_end no-progress signals)
+# --------------------------------------------------------------------------- #
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_DIGITS_RE = re.compile(r"\d+")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+_SIMILARITY_WINDOW = 20_000
+
+
+def normalize_failure_report(report: str) -> str:
+    """Normalise a failure report so two attempts differing only in
+    timestamps, durations, line numbers, or colour codes compare equal: ANSI
+    escapes stripped, lower-cased, every run of digits collapsed to a single
+    `0`, and whitespace collapsed to single spaces.
+    """
+    text = _ANSI_RE.sub("", report)
+    text = text.lower()
+    text = _DIGITS_RE.sub("0", text)
+    return _WHITESPACE_RE.sub(" ", text).strip()
+
+
+def failure_signature(report: str | None) -> tuple[str | None, str | None]:
+    """`(normalised_text, sha256_hex)` for a failure report, or `(None, None)`
+    when there is no report (a passing attempt)."""
+    if not report:
+        return None, None
+    normalized = normalize_failure_report(report)
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    return normalized, digest
+
+
+def similarity(previous: str | None, current: str | None) -> float | None:
+    """Ratio in `[0.0, 1.0]` between two normalised failure reports, compared
+    over at most their last `_SIMILARITY_WINDOW` characters each. `None` when
+    either is missing (first attempt, or either attempt has no report).
+    """
+    if previous is None or current is None:
+        return None
+    return SequenceMatcher(
+        None, previous[-_SIMILARITY_WINDOW:], current[-_SIMILARITY_WINDOW:],
+    ).ratio()
 
 
 # --------------------------------------------------------------------------- #

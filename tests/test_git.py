@@ -18,6 +18,8 @@ from harness_core.git import (
     git_commit,
     merge_branch,
     switch_branch,
+    tree_fingerprint,
+    working_tree_diff,
 )
 
 
@@ -219,6 +221,105 @@ class ChangedPathsTests(unittest.TestCase):
             project_dir = Path(tmp)
             _init_repo(project_dir)
             self.assertEqual(changed_paths(project_dir), {})
+
+
+class WorkingTreeDiffTests(unittest.TestCase):
+    """`working_tree_diff` combines tracked changes vs HEAD with the full
+    content of untracked files, rendered as plain-text diffs (see S-008)."""
+
+    def test_includes_a_tracked_modification_and_an_untracked_files_content(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)  # commits README.md = "hello\n"
+
+            (project_dir / "README.md").write_text("goodbye\n", encoding="utf-8")
+            (project_dir / "new.txt").write_text("brand new content\n", encoding="utf-8")
+
+            diff = working_tree_diff(project_dir)
+
+            self.assertIn("README.md", diff)
+            self.assertIn("-hello", diff)
+            self.assertIn("+goodbye", diff)
+            self.assertIn("new.txt", diff)
+            self.assertIn("brand new content", diff)
+
+    def test_clean_tree_yields_an_empty_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+
+            self.assertEqual(working_tree_diff(project_dir), "")
+
+    def test_only_tracked_change_present_without_untracked_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            (project_dir / "README.md").write_text("changed\n", encoding="utf-8")
+
+            diff = working_tree_diff(project_dir)
+
+            self.assertIn("README.md", diff)
+            self.assertIn("+changed", diff)
+
+    def test_only_untracked_file_present_without_tracked_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            (project_dir / "only_new.txt").write_text("hello new\n", encoding="utf-8")
+
+            diff = working_tree_diff(project_dir)
+
+            self.assertIn("only_new.txt", diff)
+            self.assertIn("hello new", diff)
+            self.assertNotIn("README.md", diff)
+
+
+class TreeFingerprintTests(unittest.TestCase):
+    """`tree_fingerprint` maps every changed path to a content hash (or a
+    `"deleted"` sentinel), so two snapshots can be compared as plain dicts
+    (see S-008)."""
+
+    def test_clean_tree_yields_an_empty_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+
+            self.assertEqual(tree_fingerprint(project_dir), {})
+
+    def test_modified_and_new_file_get_distinct_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            (project_dir / "README.md").write_text("changed\n", encoding="utf-8")
+            (project_dir / "new.txt").write_text("new content\n", encoding="utf-8")
+
+            fp = tree_fingerprint(project_dir)
+
+            self.assertIn("README.md", fp)
+            self.assertIn("new.txt", fp)
+            self.assertNotEqual(fp["README.md"], fp["new.txt"])
+            self.assertRegex(fp["README.md"], r"^[0-9a-f]{64}$")
+
+    def test_deleted_file_gets_the_deleted_sentinel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            (project_dir / "README.md").unlink()
+
+            fp = tree_fingerprint(project_dir)
+
+            self.assertEqual(fp["README.md"], "deleted")
+
+    def test_same_content_yields_the_same_hash_across_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+            (project_dir / "new.txt").write_text("stable content\n", encoding="utf-8")
+
+            first = tree_fingerprint(project_dir)
+            second = tree_fingerprint(project_dir)
+
+            self.assertEqual(first, second)
 
 
 if __name__ == "__main__":
