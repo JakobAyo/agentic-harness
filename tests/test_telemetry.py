@@ -810,5 +810,221 @@ class AppendIndexTests(unittest.TestCase):
             self.assertFalse((tmp / "telemetry" / "index.jsonl").exists())
 
 
+class RedactArgvTests(unittest.TestCase):
+    def test_space_separated_token_value_is_redacted(self):
+        argv = ["harness", "--telegram-token", "sekrit", "--specs", "foo"]
+        self.assertEqual(
+            telemetry.redact_argv(argv),
+            ["harness", "--telegram-token", "<redacted>", "--specs", "foo"])
+
+    def test_space_separated_chat_id_value_is_redacted(self):
+        argv = ["harness", "--telegram-chat-id", "12345"]
+        self.assertEqual(
+            telemetry.redact_argv(argv),
+            ["harness", "--telegram-chat-id", "<redacted>"])
+
+    def test_equals_separated_value_is_redacted(self):
+        argv = ["harness", "--telegram-token=sekrit", "--telegram-chat-id=12345"]
+        self.assertEqual(
+            telemetry.redact_argv(argv),
+            ["harness", "--telegram-token=<redacted>", "--telegram-chat-id=<redacted>"])
+
+    def test_unrelated_args_are_untouched(self):
+        argv = ["harness", "--specs", "foo", "--debug"]
+        self.assertEqual(telemetry.redact_argv(argv), argv)
+
+    def test_flag_with_no_following_value_leaves_nothing_to_redact(self):
+        argv = ["harness", "--telegram-token"]
+        self.assertEqual(telemetry.redact_argv(argv), argv)
+
+
+class RunJsonTests(unittest.TestCase):
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str = "S-1", title: str = "Do a thing") -> Spec:
+        path = tmp / f"{spec_id}.md"
+        path.write_text(f"## Goal\n\n{spec_id}.\n", encoding="utf-8")
+        return Spec(id=spec_id, title=title, verify=None, body="", path=path,
+                   content_hash="hash-" + spec_id)
+
+    def test_run_json_shape_after_begin_run(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [self._spec(tmp, "S-1"), self._spec(tmp, "S-2")]
+            argv = ["harness", "--telegram-token", "sekrit-tok",
+                   "--telegram-chat-id", "chat-99", "--specs", str(settings.specs)]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python", argv=argv)
+            slug = telemetry.project_slug(project_dir)
+            run_json_path = telemetry_dir / slug / "_runs" / run_id / "run.json"
+
+            data = json.loads(run_json_path.read_text(encoding="utf-8"))
+            self.assertEqual(set(data), {
+                "run_id", "started_at", "argv", "cwd", "specs_path",
+                "planned_spec_ids", "settings", "ended_at", "exit_code",
+                "duration_s",
+            })
+            self.assertEqual(data["run_id"], run_id)
+            self.assertEqual(data["planned_spec_ids"], ["S-1", "S-2"])
+            self.assertEqual(data["specs_path"], str(settings.specs))
+            self.assertIsNone(data["ended_at"])
+            self.assertIsNone(data["exit_code"])
+            self.assertIsNone(data["duration_s"])
+            self.assertEqual(set(data["settings"]), _SNAPSHOT_KEYS)
+
+            blob = json.dumps(data)
+            self.assertNotIn("sekrit-tok", blob)
+            self.assertNotIn("chat-99", blob)
+            self.assertEqual(
+                data["argv"],
+                ["harness", "--telegram-token", "<redacted>",
+                 "--telegram-chat-id", "<redacted>", "--specs", str(settings.specs)])
+
+    def test_end_run_fills_exit_code_and_duration(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings, [], gates=[], stack="auto")
+            slug = telemetry.project_slug(project_dir)
+            run_json_path = telemetry_dir / slug / "_runs" / run_id / "run.json"
+
+            telemetry.end_run(0)
+
+            data = json.loads(run_json_path.read_text(encoding="utf-8"))
+            self.assertIsNotNone(data["ended_at"])
+            self.assertEqual(data["exit_code"], 0)
+            self.assertIsInstance(data["duration_s"], float)
+            self.assertGreaterEqual(data["duration_s"], 0.0)
+
+
+class RunGuardCrashTests(unittest.TestCase):
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str = "S-1", title: str = "Do a thing") -> Spec:
+        path = tmp / f"{spec_id}.md"
+        path.write_text(f"## Goal\n\n{spec_id}.\n", encoding="utf-8")
+        return Spec(id=spec_id, title=title, verify=None, body="", path=path,
+                   content_hash="hash-" + spec_id)
+
+    def test_runtime_error_inside_spec_context_writes_crash_json_and_event(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            spec = self._spec(tmp)
+            run_id = telemetry.begin_run(settings, [spec], gates=[], stack="auto")
+            slug = telemetry.project_slug(project_dir)
+
+            telemetry.set_spec_context(spec.id, spec.content_hash)
+            telemetry.set_attempt(2)
+            telemetry.emit("agent_call", stage="coder")
+
+            with self.assertRaises(RuntimeError):
+                with telemetry.run_guard():
+                    raise RuntimeError("boom")
+
+            crash_path = telemetry_dir / slug / "_runs" / run_id / "crash.json"
+            crash = json.loads(crash_path.read_text(encoding="utf-8"))
+            self.assertEqual(crash["exception_type"], "RuntimeError")
+            self.assertEqual(crash["message"], "boom")
+            self.assertIn("RuntimeError: boom", crash["traceback"])
+            self.assertIn("Traceback (most recent call last)", crash["traceback"])
+            self.assertFalse(crash["interrupted"])
+            self.assertEqual(crash["spec_id"], spec.id)
+            self.assertEqual(crash["attempt"], 2)
+            self.assertEqual(crash["last_stage"], "coder")
+
+            events_path = telemetry_dir / slug / spec.id / run_id / "events.jsonl"
+            events = [json.loads(line) for line in
+                     events_path.read_text(encoding="utf-8").splitlines()]
+            crash_events = [e for e in events if e["event_type"] == "run_crash"]
+            self.assertEqual(len(crash_events), 1)
+            event = crash_events[0]
+            self.assertEqual(event["exception_type"], "RuntimeError")
+            self.assertEqual(event["message"], "boom")
+            self.assertFalse(event["interrupted"])
+            self.assertEqual(event["spec_id"], spec.id)
+            self.assertEqual(event["attempt"], 2)
+            self.assertEqual(event["last_stage"], "coder")
+            self.assertNotIn("traceback", event)
+
+            run_json = json.loads(
+                (telemetry_dir / slug / "_runs" / run_id / "run.json")
+                .read_text(encoding="utf-8"))
+            self.assertIsNone(run_json["exit_code"])
+            self.assertIsNotNone(run_json["ended_at"])
+
+    def test_keyboard_interrupt_is_marked_interrupted(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings, [], gates=[], stack="auto")
+            slug = telemetry.project_slug(project_dir)
+
+            with self.assertRaises(KeyboardInterrupt):
+                with telemetry.run_guard():
+                    raise KeyboardInterrupt()
+
+            crash_path = telemetry_dir / slug / "_runs" / run_id / "crash.json"
+            crash = json.loads(crash_path.read_text(encoding="utf-8"))
+            self.assertEqual(crash["exception_type"], "KeyboardInterrupt")
+            self.assertTrue(crash["interrupted"])
+
+    def test_system_exit_passes_through_untouched(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings, [], gates=[], stack="auto")
+            slug = telemetry.project_slug(project_dir)
+
+            with self.assertRaises(SystemExit):
+                with telemetry.run_guard():
+                    raise SystemExit(2)
+
+            crash_path = telemetry_dir / slug / "_runs" / run_id / "crash.json"
+            self.assertFalse(crash_path.exists())
+
+    def test_crash_write_failure_does_not_mask_the_original_exception(self):
+        import stat
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings, [], gates=[], stack="auto")
+            slug = telemetry.project_slug(project_dir)
+            run_dir = telemetry_dir / slug / "_runs" / run_id
+            run_dir.chmod(0o500)
+            try:
+                with self.assertRaises(RuntimeError):
+                    with telemetry.run_guard():
+                        raise RuntimeError("boom")
+            finally:
+                run_dir.chmod(stat.S_IRWXU)
+
+            self.assertFalse((run_dir / "crash.json").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

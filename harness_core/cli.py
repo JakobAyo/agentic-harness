@@ -290,9 +290,12 @@ def main() -> int:
         if synced:
             reporter.skills_synced(synced)
 
-        telemetry.begin_run(settings)
+        telemetry.begin_run(settings, specs, gates=resolve_gates(settings), stack=stack_name)
 
-        return run_specs(specs, state, settings, reporter)
+        with telemetry.run_guard():
+            code = run_specs(specs, state, settings, reporter)
+        telemetry.end_run(code)
+        return code
     finally:
         if notifier:
             notifier.close()  # flush the tail of the run to Telegram

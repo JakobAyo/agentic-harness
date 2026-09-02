@@ -21,6 +21,7 @@ ever processes one spec/attempt at a time, so a shared context is correct.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import inspect
@@ -32,6 +33,8 @@ import secrets
 import shutil
 import sys
 import threading
+import time
+import traceback
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -91,6 +94,10 @@ plus event-specific fields. Event types emitted by the harness:
   run_crash      -- the run stopped on an unhandled error
 """
 
+# --telegram-token/--telegram-chat-id and their values must never reach
+# run.json/crash.json -- these are the only two secret-bearing CLI flags.
+_REDACTED_FLAGS = ("--telegram-token", "--telegram-chat-id")
+
 _lock = threading.Lock()
 
 _run_id: str | None = None
@@ -100,6 +107,9 @@ _driver_name: str | None = None
 _spec_id: str | None = None
 _spec_content_hash: str | None = None
 _attempt: int | None = None
+_last_stage: str | None = None
+_run_json_path: Path | None = None
+_run_start_monotonic: float | None = None
 _warned = False
 
 
@@ -168,20 +178,56 @@ def _warn_once(msg: str) -> None:
     print(f"[telemetry] {msg} (continuing)", file=sys.stderr)
 
 
-def begin_run(settings) -> str | None:
+def redact_argv(argv: list[str]) -> list[str]:
+    """`argv` with the value following `--telegram-token`/`--telegram-chat-id`
+    (either spelling, `--flag value` or `--flag=value`) replaced by
+    `"<redacted>"`, so a token/chat id never lands in `run.json`."""
+    result: list[str] = []
+    skip_next = False
+    for arg in argv:
+        if skip_next:
+            result.append("<redacted>")
+            skip_next = False
+            continue
+        matched = False
+        for flag in _REDACTED_FLAGS:
+            if arg == flag:
+                result.append(arg)
+                skip_next = True
+                matched = True
+                break
+            if arg.startswith(flag + "="):
+                result.append(f"{flag}=<redacted>")
+                matched = True
+                break
+        if not matched:
+            result.append(arg)
+    return result
+
+
+def begin_run(settings, specs: list | None = None, *, gates: list[str] | None = None,
+              stack: str | None = None, argv: list[str] | None = None) -> str | None:
     """Start a telemetry run: resolve the root/slug, generate a run id, create
-    `<root>/<slug>/_runs/<run_id>/`, and (re)write `<root>/README.md`.
+    `<root>/<slug>/_runs/<run_id>/`, (re)write `<root>/README.md`, and write
+    `run.json` describing how the run was started.
+
+    `specs` (the run's planned specs, in order) and `gates`/`stack` (the
+    run-wide resolved gates and stack, as `cli.main` already computes them)
+    feed `run.json`'s `planned_spec_ids` and `settings` snapshot; `argv`
+    defaults to `sys.argv`.
 
     Best-effort: on failure this warns once and leaves telemetry inactive
     (`current_run_id()` stays `None`, `emit` stays a no-op) rather than
     raising.
     """
     global _run_id, _root, _slug, _driver_name
+    global _last_stage, _run_json_path, _run_start_monotonic
     root = settings.telemetry_dir if settings.telemetry_dir is not None else resolve_dir()
     slug = project_slug(settings.project_dir)
     run_id = _generate_run_id()
+    run_dir = root / slug / "_runs" / run_id
     try:
-        (root / slug / "_runs" / run_id).mkdir(parents=True, exist_ok=True)
+        run_dir.mkdir(parents=True, exist_ok=True)
         (root / "README.md").write_text(_README_TEMPLATE, encoding="utf-8")
     except OSError as e:
         _warn_once(f"could not initialize telemetry directory {root}: {e}")
@@ -192,7 +238,120 @@ def begin_run(settings) -> str | None:
         _slug = slug
         _run_id = run_id
         _driver_name = getattr(settings.driver, "name", None)
+        _last_stage = None
+
+    start_monotonic = time.monotonic()
+    snapshot = settings_snapshot(
+        settings, gates=(gates if gates is not None else []),
+        stack=(stack if stack is not None else "auto"),
+        review_panel=settings.review_panel,
+    )
+    run_json_path = run_dir / "run.json"
+    data = {
+        "run_id": run_id,
+        "started_at": _timestamp(),
+        "argv": redact_argv(argv if argv is not None else sys.argv),
+        "cwd": os.getcwd(),
+        "specs_path": str(settings.specs),
+        "planned_spec_ids": [s.id for s in specs] if specs is not None else [],
+        "settings": snapshot,
+        "ended_at": None,
+        "exit_code": None,
+        "duration_s": None,
+    }
+    try:
+        run_json_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError as e:
+        _warn_once(f"could not write run.json: {e}")
+        run_json_path = None
+
+    with _lock:
+        _run_json_path = run_json_path
+        _run_start_monotonic = start_monotonic
     return run_id
+
+
+def _finalize_run_json(exit_code: int | None) -> None:
+    """Best-effort rewrite of `run.json` with `ended_at`/`exit_code`/
+    `duration_s` filled in. A no-op if `run.json` was never written."""
+    with _lock:
+        path = _run_json_path
+        start = _run_start_monotonic
+    if path is None:
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["ended_at"] = _timestamp()
+        data["exit_code"] = exit_code
+        data["duration_s"] = time.monotonic() - start if start is not None else None
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except (OSError, ValueError) as e:
+        _warn_once(f"could not finalize run.json: {e}")
+
+
+def end_run(exit_code: int | None) -> None:
+    """Rewrite `run.json` with the run's outcome. Called with the exit code
+    the harness is about to return to the shell; never called for `--list`/
+    `--dry-run`, which write no `run.json` at all."""
+    _finalize_run_json(exit_code)
+
+
+def _record_crash(exc: BaseException) -> None:
+    """Best-effort `crash.json` + `run_crash` event for an exception that is
+    about to escape the run. Never raises -- a failure here must never mask
+    the original exception, which the caller re-raises regardless."""
+    with _lock:
+        run_id, root, slug = _run_id, _root, _slug
+        spec_id, attempt, last_stage = _spec_id, _attempt, _last_stage
+    if run_id is None:
+        return
+
+    interrupted = isinstance(exc, KeyboardInterrupt)
+    exception_type = type(exc).__name__
+    message = str(exc)
+    try:
+        crash = {
+            "timestamp": _timestamp(),
+            "exception_type": exception_type,
+            "message": message,
+            "traceback": traceback.format_exc(),
+            "interrupted": interrupted,
+            "spec_id": spec_id,
+            "attempt": attempt,
+            "last_stage": last_stage,
+        }
+        path = root / slug / "_runs" / run_id / "crash.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(crash, indent=2), encoding="utf-8")
+    except Exception as e:
+        _warn_once(f"could not write crash report: {e}")
+
+    try:
+        emit("run_crash", exception_type=exception_type, message=message,
+             interrupted=interrupted, spec_id=spec_id, attempt=attempt,
+             last_stage=last_stage)
+    except Exception:
+        pass
+
+    try:
+        _finalize_run_json(None)
+    except Exception:
+        pass
+
+
+@contextlib.contextmanager
+def run_guard():
+    """Wrap the run's main body: any `Exception` or `KeyboardInterrupt` that
+    escapes it is captured via `_record_crash` and then re-raised unchanged,
+    so the process exits exactly as it does today. `SystemExit` passes
+    through untouched."""
+    try:
+        yield
+    except SystemExit:
+        raise
+    except BaseException as e:
+        _record_crash(e)
+        raise
 
 
 def current_run_id() -> str | None:
@@ -203,6 +362,7 @@ def reset_for_tests() -> None:
     """Clear all module state. Called by the autouse test fixture."""
     global _run_id, _root, _slug, _driver_name
     global _spec_id, _spec_content_hash, _attempt, _warned
+    global _last_stage, _run_json_path, _run_start_monotonic
     with _lock:
         _run_id = None
         _root = None
@@ -211,6 +371,9 @@ def reset_for_tests() -> None:
         _spec_id = None
         _spec_content_hash = None
         _attempt = None
+        _last_stage = None
+        _run_json_path = None
+        _run_start_monotonic = None
         _warned = False
 
 
@@ -334,12 +497,15 @@ def emit(event_type: str, *, stage: str | None = None, **fields) -> None:
     Never raises: an unwritable directory or a non-serialisable field prints
     at most one warning to stderr and the event is dropped.
     """
+    global _last_stage
     with _lock:
         run_id = _run_id
         if run_id is None:
             return
         root, slug, driver_name = _root, _slug, _driver_name
         spec_id, spec_content_hash, attempt = _spec_id, _spec_content_hash, _attempt
+        if event_type == "agent_call":
+            _last_stage = stage
 
         event = {
             "schema_version": 1,
