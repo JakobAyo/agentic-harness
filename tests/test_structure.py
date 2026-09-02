@@ -458,5 +458,28 @@ class StructureDebugConfirmPromptTests(unittest.TestCase):
         self.assertIn("structure reviewer", captured["prompt"])
 
 
+class InvokeAgentStageTests(unittest.TestCase):
+    """Spec S-005: the structure reviewer's invoke_agent call is tagged with
+    stage="structure" for telemetry."""
+
+    def test_passes_stage_structure(self):
+        body = _body_with_files(
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── b.ts        -- ADD\n"
+        )
+        spec = Spec(id="S-1", title="t", verify=None, body=body,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "structure.log"
+            mock_invoke = MagicMock(return_value=(True, "VERDICT: PASS"))
+            with patch("harness_core.structure.changed_paths", return_value={}), \
+                 patch("harness_core.structure.invoke_agent", mock_invoke):
+                review_structure(spec, Path("/tmp/project"), "claude-opus-4-8",
+                                 "claude", ClaudeDriver(), log_path)
+
+            self.assertEqual(mock_invoke.call_args.kwargs["stage"], "structure")
+
+
 if __name__ == "__main__":
     unittest.main()

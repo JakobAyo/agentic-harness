@@ -284,6 +284,32 @@ class EmitRoutingAndEnvelopeTests(unittest.TestCase):
         self.assertEqual(types, ["agent_call", "gate_run", "verdict"])
 
 
+class PromptTemplateHashTests(unittest.TestCase):
+    def test_known_stage_returns_a_stable_sha256_hex_digest(self):
+        first = telemetry.prompt_template_hash("coder")
+        second = telemetry.prompt_template_hash("coder")
+
+        self.assertIsNotNone(first)
+        self.assertRegex(first, r"^[0-9a-f]{64}$")
+        self.assertEqual(first, second)
+
+    def test_every_documented_stage_resolves_to_a_hash(self):
+        for stage in ("coder", "acceptance", "structure", "commit", "readme"):
+            self.assertIsNotNone(telemetry.prompt_template_hash(stage), stage)
+
+    def test_different_stages_hash_differently(self):
+        hashes = {stage: telemetry.prompt_template_hash(stage)
+                 for stage in ("coder", "acceptance", "structure", "commit", "readme")}
+
+        self.assertEqual(len(set(hashes.values())), len(hashes))
+
+    def test_unknown_stage_returns_none(self):
+        self.assertIsNone(telemetry.prompt_template_hash("bogus"))
+
+    def test_none_stage_returns_none(self):
+        self.assertIsNone(telemetry.prompt_template_hash(None))
+
+
 class NeverRaisesTests(unittest.TestCase):
     def setUp(self):
         telemetry.reset_for_tests()

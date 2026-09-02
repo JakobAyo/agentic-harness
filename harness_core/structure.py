@@ -339,7 +339,7 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
     ok, result_text = invoke_agent(
         build_structure_prompt(spec, report), project_dir, model,
         access="read", bin=bin, driver=driver, log_path=log_path, timeout=timeout,
-        debug=debug, terminal=terminal,
+        debug=debug, terminal=terminal, stage="structure",
     )
     verdict = parse_verdict(result_text)
     if verdict is True:

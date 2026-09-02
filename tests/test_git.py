@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from harness_core.driver import ClaudeDriver
 from harness_core.git import (
@@ -86,6 +86,17 @@ class SpecTrailerTests(unittest.TestCase):
                 )
             capped.assert_not_called()
             attached.assert_called_once()
+
+    def test_passes_stage_commit(self):
+        """Spec S-005: the git-committer's invoke_agent call is tagged with
+        stage="commit" for telemetry."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mock_invoke = MagicMock(return_value=(True, "committed"))
+            with patch("harness_core.git.invoke_agent", mock_invoke):
+                git_commit(Path(tmp), "some message", "S-1",
+                          "model", "claude", ClaudeDriver(), Path(tmp) / "log.txt")
+
+            self.assertEqual(mock_invoke.call_args.kwargs["stage"], "commit")
 
 
 class BranchHelperTests(unittest.TestCase):

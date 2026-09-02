@@ -145,6 +145,41 @@ class ReviewGatingBySpecTypeTests(unittest.TestCase):
             review_mock.assert_not_called()
 
 
+class InvokeAgentStageTests(unittest.TestCase):
+    """Spec S-005: the coder's invoke_agent call is tagged with stage="coder"
+    for telemetry."""
+
+    def test_passes_stage_coder(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d)
+            spec = Spec(
+                id="S-1", title="Do a thing", verify=["true"], body="",
+                path=state_dir / "S-1.md", content_hash="hash",
+            )
+            settings = Settings(
+                specs=Path("/tmp/specs"), project_dir=Path("/tmp/project"),
+                state_dir=state_dir, logs_root=state_dir / "logs",
+                model="review-model", coding_model="coding-model",
+                review_enabled=False, review_panel=1,
+                structure_gate_enabled=False, max_attempts=1,
+                driver=ClaudeDriver(), claude_bin="claude",
+                package_manager="auto", stack="auto", min_coverage=0,
+                verify_override=None, max_failure_chars=8000,
+                agent_timeout=60, gate_timeout=60, debug=False,
+                terminal="x-terminal-emulator", debug_confirm=False,
+            )
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            mock_invoke = MagicMock(return_value=(True, ""))
+
+            with patch.object(runner, "invoke_agent", mock_invoke), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(mock_invoke.call_args.kwargs["stage"], "coder")
+
+
 class ReviewPanelOverrideTests(unittest.TestCase):
     """A spec's `review_panel` frontmatter value overrides the global
     `settings.review_panel` for that spec's acceptance review only (see
@@ -357,7 +392,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
                            driver, log_path, timeout, log_composition=False,
-                           debug=False, terminal=None):
+                           debug=False, terminal=None, stage=None):
         spec_id = re.search(r"## Spec: (\S+)", prompt).group(1)
         (project_dir / f"{spec_id}.txt").write_text(spec_id, encoding="utf-8")
         return True, ""
@@ -576,7 +611,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
                            driver, log_path, timeout, log_composition=False,
-                           debug=False, terminal=None):
+                           debug=False, terminal=None, stage=None):
         match = re.search(r"## Spec: (\S+)", prompt)
         if match:
             (project_dir / f"{match.group(1)}.txt").write_text(match.group(1), encoding="utf-8")

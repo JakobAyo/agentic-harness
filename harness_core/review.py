@@ -230,7 +230,7 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     ok, result_text = invoke_agent(
         build_review_prompt(spec, lens), project_dir, model,
         access="read", bin=bin, driver=driver, log_path=log_path, timeout=timeout,
-        debug=debug, terminal=terminal,
+        debug=debug, terminal=terminal, stage="acceptance",
     )
     verdict = parse_verdict(result_text)
     if verdict is True:

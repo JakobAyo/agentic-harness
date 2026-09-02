@@ -22,6 +22,8 @@ ever processes one spec/attempt at a time, so a shared context is correct.
 from __future__ import annotations
 
 import hashlib
+import importlib
+import inspect
 import json
 import os
 import secrets
@@ -229,6 +231,37 @@ def clear_spec_context() -> None:
         _spec_id = None
         _spec_content_hash = None
         _attempt = None
+
+
+# --------------------------------------------------------------------------- #
+# Prompt template hashing
+# --------------------------------------------------------------------------- #
+
+# stage -> (module, function) that builds that stage's prompt. Resolved
+# lazily (inside prompt_template_hash) rather than imported at module load,
+# since every one of these modules imports `telemetry` -- importing them
+# here at the top would be a cycle.
+_STAGE_BUILDERS = {
+    "coder": ("harness_core.agent", "build_prompt"),
+    "acceptance": ("harness_core.review", "build_review_prompt"),
+    "structure": ("harness_core.structure", "build_structure_prompt"),
+    "commit": ("harness_core.git", "git_commit"),
+    "readme": ("harness_core.docs", "update_readme_best_effort"),
+}
+
+
+def prompt_template_hash(stage: str | None) -> str | None:
+    """SHA-256 hex digest of the source code of the function that builds
+    `stage`'s prompt -- stable across calls while that source is unchanged,
+    `None` for an unknown or missing stage."""
+    if stage is None:
+        return None
+    target = _STAGE_BUILDERS.get(stage)
+    if target is None:
+        return None
+    module_name, func_name = target
+    fn = getattr(importlib.import_module(module_name), func_name)
+    return hashlib.sha256(inspect.getsource(fn).encode("utf-8")).hexdigest()
 
 
 # --------------------------------------------------------------------------- #

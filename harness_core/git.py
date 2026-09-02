@@ -74,7 +74,7 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
     )
     invoke_agent(prompt, project_dir, model, access="write", bin=bin,
                 driver=driver, log_path=log_path, timeout=timeout,
-                debug=debug, terminal=terminal)
+                debug=debug, terminal=terminal, stage="commit")
     # Only report a SHA if HEAD actually advanced: the agent may make no commit
     # (nothing staged, or it errored), and the unchanged HEAD must not be
     # mistaken for this spec's commit.

@@ -11,7 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from harness_core.driver import ClaudeDriver
 from harness_core.review import build_review_prompt, parse_verdict, review_acceptance
@@ -573,6 +573,21 @@ class DebugConfirmPromptTests(unittest.TestCase):
             self.assertTrue(any(lens_label in p for p in prompts))
         self.assertTrue(ok)
         self.assertTrue(all(v.passed for v in verdicts))
+
+
+class InvokeAgentStageTests(unittest.TestCase):
+    """Spec S-005: the acceptance reviewer's invoke_agent call is tagged with
+    stage="acceptance" for telemetry."""
+
+    def test_passes_stage_acceptance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "review.log"
+            mock_invoke = MagicMock(return_value=(True, "VERDICT: PASS"))
+            with patch("harness_core.review.invoke_agent", mock_invoke):
+                review_acceptance(_SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                                  "claude", ClaudeDriver(), log_path)
+
+            self.assertEqual(mock_invoke.call_args.kwargs["stage"], "acceptance")
 
 
 if __name__ == "__main__":

@@ -139,6 +139,7 @@ class UpdateReadmeBestEffortTests(unittest.TestCase):
             prompt = mock_invoke.call_args[0][0]
             self.assertIn("S-1: Add a thing", prompt)
             self.assertIn("README.md", prompt)
+            self.assertEqual(mock_invoke.call_args.kwargs["stage"], "readme")
 
     def test_a_claude_error_is_not_raised_as_a_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
