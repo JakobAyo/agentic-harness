@@ -5,6 +5,7 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import tempfile
@@ -12,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from harness_core import runner
+from harness_core import runner, telemetry
 from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
 from harness_core.git import current_branch
@@ -1030,6 +1031,256 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
             #                         terminal, debug_confirm)
             args = review_mock.call_args[0]
             self.assertEqual(args[11], True)  # debug_confirm
+
+
+class TelemetryTests(unittest.TestCase):
+    """Spec S-006: telemetry is attributed to the running spec/attempt, gates
+    emit `gate_run`, and `process_spec` emits exactly one `spec_outcome` per
+    run, on both exits."""
+
+    def _make_settings(self, project_dir: Path, state_dir: Path, telemetry_dir: Path,
+                       max_attempts: int = 1) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            structure_gate_enabled=False,
+            max_attempts=max_attempts,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
+            debug_confirm=False,
+            telemetry_dir=telemetry_dir,
+        )
+
+    def _events(self, telemetry_dir: Path, slug: str, spec_id: str, run_id: str) -> list[dict]:
+        path = telemetry_dir / slug / spec_id / run_id / "events.jsonl"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def _run_events(self, telemetry_dir: Path, slug: str, run_id: str) -> list[dict]:
+        path = telemetry_dir / slug / "_runs" / run_id / "events.jsonl"
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_gate_run_emitted_for_every_gate_pass_and_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            project_dir = Path("/tmp/project")
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = Spec(id="S-1", title="Do a thing", verify=["cmd-ok", "cmd-bad"],
+                       body="", path=state_dir / "S-1.md", content_hash="hash")
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                return (0, "fine") if cmd == "cmd-ok" else (1, "boom")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                status = runner.process_spec(spec, ["cmd-ok", "cmd-bad"], state,
+                                             settings, reporter)
+
+            self.assertEqual(status, "failed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            gate_events = [e for e in events if e["event_type"] == "gate_run"]
+            self.assertEqual(len(gate_events), 2)
+
+            ok_event = next(e for e in gate_events if e["cmd"] == "cmd-ok")
+            self.assertEqual(ok_event["index"], 0)
+            self.assertEqual(ok_event["exit_code"], 0)
+            self.assertTrue(ok_event["passed"])
+            self.assertIsInstance(ok_event["duration_s"], float)
+            self.assertEqual(ok_event["output_chars"], len("fine"))
+            self.assertTrue(Path(ok_event["log_path"]).is_absolute())
+            self.assertTrue(ok_event["log_path"].endswith("attempt-1.verify-0.log"))
+
+            bad_event = next(e for e in gate_events if e["cmd"] == "cmd-bad")
+            self.assertEqual(bad_event["index"], 1)
+            self.assertEqual(bad_event["exit_code"], 1)
+            self.assertFalse(bad_event["passed"])
+            self.assertEqual(bad_event["output_chars"], len("boom"))
+            self.assertTrue(bad_event["log_path"].endswith("attempt-1.verify-1.log"))
+
+    def test_spec_outcome_emitted_once_on_pass_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            project_dir = Path("/tmp/project")
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"],
+                       body="", path=state_dir / "S-1.md", content_hash="hash")
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            outcomes = [e for e in events if e["event_type"] == "spec_outcome"]
+            self.assertEqual(len(outcomes), 1)
+
+            outcome = outcomes[0]
+            self.assertEqual(outcome["status"], "passed")
+            self.assertEqual(outcome["attempts_used"], 1)
+            self.assertEqual(outcome["max_attempts"], 1)
+            self.assertIsNone(outcome["commit_sha"])
+            self.assertIsNone(outcome["branch"])
+            self.assertIsInstance(outcome["total_wall_s"], float)
+            self.assertEqual(outcome["last_failed_cmds"], [])
+            self.assertIsNone(outcome["structure_ok"])
+            self.assertIsNone(outcome["review_ok"])
+            self.assertTrue(Path(outcome["log_dir"]).is_absolute())
+
+            # The event's attempts figure agrees with what state.json stores.
+            rec = state.record(spec.id)
+            self.assertEqual(rec["attempts"], outcome["attempts_used"])
+
+    def test_spec_outcome_emitted_once_on_exhausted_attempts_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            project_dir = Path("/tmp/project")
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir,
+                                           max_attempts=2)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = Spec(id="S-1", title="Do a thing", verify=["false"],
+                       body="", path=state_dir / "S-1.md", content_hash="hash")
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(1, "boom")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                status = runner.process_spec(spec, ["false"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            outcomes = [e for e in events if e["event_type"] == "spec_outcome"]
+            self.assertEqual(len(outcomes), 1)
+
+            outcome = outcomes[0]
+            self.assertEqual(outcome["status"], "failed")
+            self.assertEqual(outcome["attempts_used"], 2)
+            self.assertEqual(outcome["max_attempts"], 2)
+            self.assertIsNone(outcome["commit_sha"])
+            self.assertEqual(outcome["last_failed_cmds"], ["false"])
+
+            rec = state.record(spec.id)
+            self.assertEqual(rec["attempts"], outcome["attempts_used"])
+
+    def test_envelope_spec_id_and_attempt_correct_across_two_attempts(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            project_dir = Path("/tmp/project")
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir,
+                                           max_attempts=2)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = Spec(id="S-2", title="Do a thing", verify=["flaky"],
+                       body="", path=state_dir / "S-2.md", content_hash="hash-2")
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                # Fails on attempt 1's log path, passes on attempt 2's.
+                return (1, "boom") if "attempt-1." in log_path.name else (0, "ok")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                status = runner.process_spec(spec, ["flaky"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            events = self._events(telemetry_dir, slug, spec.id, run_id)
+            gate_events = sorted((e for e in events if e["event_type"] == "gate_run"),
+                                 key=lambda e: e["attempt"])
+            self.assertEqual([e["attempt"] for e in gate_events], [1, 2])
+            for e in events:
+                self.assertEqual(e["spec_id"], "S-2")
+                self.assertEqual(e["spec_content_hash"], "hash-2")
+
+    def test_context_cleared_after_process_spec_routes_to_runs_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            project_dir = Path("/tmp/project")
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"],
+                       body="", path=state_dir / "S-1.md", content_hash="hash")
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertIsNone(telemetry._spec_id)
+
+            telemetry.emit("after_spec_marker")
+
+            spec_events = self._events(telemetry_dir, slug, spec.id, run_id)
+            self.assertFalse(any(e["event_type"] == "after_spec_marker"
+                                 for e in spec_events))
+
+            run_events = self._run_events(telemetry_dir, slug, run_id)
+            marker = next(e for e in run_events if e["event_type"] == "after_spec_marker")
+            self.assertIsNone(marker["spec_id"])
+
+    def test_context_cleared_even_when_process_spec_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            state_dir = Path(d) / "state"
+            telemetry_dir = Path(d) / "telemetry"
+            project_dir = Path("/tmp/project")
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir)
+            telemetry.begin_run(settings)
+
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"],
+                       body="", path=state_dir / "S-1.md", content_hash="hash")
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", side_effect=RuntimeError("boom")), \
+                 patch.object(runner, "is_git_repo", return_value=False):
+                with self.assertRaises(RuntimeError):
+                    runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertIsNone(telemetry._spec_id)
+            self.assertIsNone(telemetry._attempt)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from .review import review_acceptance
 from .state import State
 from .specs import Spec, review_required
 from .structure import has_enforceable_structure, review_structure
+from . import telemetry
 
 
 def _now() -> str:
@@ -43,7 +44,16 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
         vlog = log_base / f"attempt-{attempt}.verify-{idx}.log"
         t0 = time.monotonic()
         code, output = run_command(cmd, project_dir, vlog, gate_timeout)
-        reporter.verify_result(cmd, code == 0, code, time.monotonic() - t0, vlog)
+        elapsed = time.monotonic() - t0
+        reporter.verify_result(cmd, code == 0, code, elapsed, vlog)
+        try:
+            telemetry.emit(
+                "gate_run", cmd=cmd, index=idx, exit_code=code,
+                passed=code == 0, duration_s=elapsed, output_chars=len(output),
+                log_path=str(vlog.resolve()),
+            )
+        except Exception:
+            pass
         if code != 0:
             failed_cmds.append(cmd)
             sections.append(f"$ {cmd}\n(exit {code})\n\n{output}")
@@ -53,11 +63,39 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
     return False, "\n\n---\n\n".join(sections), failed_cmds
 
 
+def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
+                       commit: str | None, spec_t0: float,
+                       failed_cmds: list[str], structure_ok: bool | None,
+                       review_ok: bool | None, log_base: Path) -> None:
+    """Emit the one `spec_outcome` event for a spec run. Never raises -- a
+    failure here must never change what `process_spec` returns or stores."""
+    try:
+        branch = None
+        if is_git_repo(settings.project_dir):
+            branch = current_branch(settings.project_dir)
+        telemetry.emit(
+            "spec_outcome",
+            status=status,
+            attempts_used=attempt,
+            max_attempts=settings.max_attempts,
+            commit_sha=commit,
+            branch=branch,
+            total_wall_s=time.monotonic() - spec_t0,
+            last_failed_cmds=failed_cmds,
+            structure_ok=structure_ok,
+            review_ok=review_ok,
+            log_dir=str(log_base.resolve()),
+        )
+    except Exception:
+        pass
+
+
 def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                  settings: Settings, reporter: Reporter,
                  stack_name: str | None = None) -> str:
     reporter.spec_header(spec, verify_cmds)
 
+    spec_t0 = time.monotonic()
     run_ts = _now()
     log_base = settings.logs_root / spec.id / run_ts
     rec = state.record(spec.id)
@@ -65,124 +103,144 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                title=spec.title, updated_at=run_ts)
     rec.setdefault("attempts_log", [])
 
-    failure_history: list[dict] = []
-    for attempt in range(1, settings.max_attempts + 1):
-        reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
-        claude_log = log_base / f"attempt-{attempt}.claude.log"
-        t0 = time.monotonic()
-        ok_agent, _ = invoke_agent(
-            build_prompt(spec, failure_history,
-                         settings.max_failure_chars, stack_name),
-            settings.project_dir, settings.coding_model, access="write",
-            bin=settings.claude_bin, driver=settings.driver, log_path=claude_log,
-            timeout=settings.agent_timeout, log_composition=True,
-            debug=settings.debug, terminal=settings.terminal,
-            stage="coder",
-        )
-        reporter.model_done(ok_agent, time.monotonic() - t0, claude_log)
-
-        verify_ok, failure_report, failed_cmds = _run_gates(
-            verify_cmds, settings.project_dir, log_base, attempt,
-            settings.gate_timeout, reporter,
-        )
-
-        # Structure gate: once the command gates are green, check the coder
-        # followed the spec's `## Files` plan (right file edited in place, no
-        # duplicate, no silent restructuring). It sits *before* the acceptance
-        # review in the escalation ladder -- a structurally-wrong changeset is
-        # not worth a functional review yet -- and its FAIL flows back like any
-        # gate failure. Runs only when: globally enabled, the spec's `type`
-        # doesn't skip reviews, the project is a git repo (needed to diff the
-        # changeset), and the spec actually declares an enforceable `## Files`.
+    telemetry.set_spec_context(spec.id, spec.content_hash)
+    try:
+        failure_history: list[dict] = []
+        attempt = 0
+        failed_cmds: list[str] = []
         structure_ok: bool | None = None
-        if (verify_ok and settings.structure_gate_enabled
-                and review_required(spec.type)
-                and is_git_repo(settings.project_dir)
-                and has_enforceable_structure(spec.body)):
-            slog = log_base / f"attempt-{attempt}.structure.log"
-            reporter.structure_start(settings.review_model)
-            t0 = time.monotonic()
-            structure_ok, findings, structure_verdict = review_structure(
-                spec, settings.project_dir, settings.review_model,
-                settings.claude_bin, settings.driver, slog,
-                settings.max_failure_chars, settings.agent_timeout,
-                settings.debug, settings.terminal, settings.debug_confirm,
-            )
-            reporter.structure_result(structure_ok, time.monotonic() - t0, slog,
-                                      structure_verdict)
-            if not structure_ok:
-                verify_ok = False
-                failure_report = (
-                    "The spec's `## Files` plan was NOT followed. Edit the files "
-                    "it tags in place instead of duplicating or restructuring "
-                    "them; if a needed file is genuinely missing from the plan, "
-                    "make the minimal change and say so. Findings:\n\n"
-                    + (findings or "")
-                )
-
-        # Acceptance-criteria review: an independent agent only runs once the
-        # command gates are green, and its FAIL flows back like a gate failure.
-        # The global switch (settings.review_enabled) is the master; a spec's
-        # `type` can additionally skip it (see specs.review_required).
         review_ok: bool | None = None
-        if verify_ok and settings.review_enabled and review_required(spec.type):
-            panel = spec.review_panel if spec.review_panel is not None else settings.review_panel
-            rlog = log_base / f"attempt-{attempt}.review.log"
-            reporter.review_start(settings.review_model, panel)
+        for attempt in range(1, settings.max_attempts + 1):
+            telemetry.set_attempt(attempt)
+            reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
+            claude_log = log_base / f"attempt-{attempt}.claude.log"
             t0 = time.monotonic()
-            review_ok, findings, verdicts = review_acceptance(
-                spec, settings.project_dir, settings.review_model,
-                settings.claude_bin, settings.driver, rlog,
-                settings.max_failure_chars, settings.agent_timeout,
-                panel, settings.debug, settings.terminal, settings.debug_confirm,
+            ok_agent, _ = invoke_agent(
+                build_prompt(spec, failure_history,
+                             settings.max_failure_chars, stack_name),
+                settings.project_dir, settings.coding_model, access="write",
+                bin=settings.claude_bin, driver=settings.driver, log_path=claude_log,
+                timeout=settings.agent_timeout, log_composition=True,
+                debug=settings.debug, terminal=settings.terminal,
+                stage="coder",
             )
-            elapsed = time.monotonic() - t0
-            reporter.review_panel(verdicts)
-            reporter.review_result(review_ok, elapsed, rlog, verdicts)
-            if not review_ok:
-                verify_ok = False
-                failure_report = (
-                    "An independent reviewer judged the acceptance criteria "
-                    "NOT yet met. Its findings (address every unmet criterion):"
-                    "\n\n" + (findings or "")
-                )
+            reporter.model_done(ok_agent, time.monotonic() - t0, claude_log)
 
-        rec["attempts_log"].append({
-            "attempt": attempt, "time": run_ts, "ok": verify_ok,
-            "failed_cmds": failed_cmds, "structure_ok": structure_ok,
-            "review_ok": review_ok, "claude_log": str(claude_log),
-        })
+            verify_ok, failure_report, failed_cmds = _run_gates(
+                verify_cmds, settings.project_dir, log_base, attempt,
+                settings.gate_timeout, reporter,
+            )
 
-        if verify_ok:
-            commit = None
-            if is_git_repo(settings.project_dir):
-                commit = git_commit(
-                    settings.project_dir,
-                    f"{spec.id} {spec.title}",
-                    spec.id,
-                    settings.coding_model,
-                    settings.claude_bin,
-                    settings.driver,
-                    log_base / f"attempt-{attempt}.commit.log",
-                    settings.agent_timeout,
-                    settings.debug,
-                    settings.terminal,
+            # Structure gate: once the command gates are green, check the coder
+            # followed the spec's `## Files` plan (right file edited in place, no
+            # duplicate, no silent restructuring). It sits *before* the acceptance
+            # review in the escalation ladder -- a structurally-wrong changeset is
+            # not worth a functional review yet -- and its FAIL flows back like any
+            # gate failure. Runs only when: globally enabled, the spec's `type`
+            # doesn't skip reviews, the project is a git repo (needed to diff the
+            # changeset), and the spec actually declares an enforceable `## Files`.
+            structure_ok = None
+            if (verify_ok and settings.structure_gate_enabled
+                    and review_required(spec.type)
+                    and is_git_repo(settings.project_dir)
+                    and has_enforceable_structure(spec.body)):
+                slog = log_base / f"attempt-{attempt}.structure.log"
+                reporter.structure_start(settings.review_model)
+                t0 = time.monotonic()
+                structure_ok, findings, structure_verdict = review_structure(
+                    spec, settings.project_dir, settings.review_model,
+                    settings.claude_bin, settings.driver, slog,
+                    settings.max_failure_chars, settings.agent_timeout,
+                    settings.debug, settings.terminal, settings.debug_confirm,
                 )
-                reporter.committed(commit)
-            else:
-                reporter.commit_skipped()
-            rec.update(status="passed", attempts=attempt, commit=commit,
-                       updated_at=_now())
+                reporter.structure_result(structure_ok, time.monotonic() - t0, slog,
+                                          structure_verdict)
+                if not structure_ok:
+                    verify_ok = False
+                    failure_report = (
+                        "The spec's `## Files` plan was NOT followed. Edit the files "
+                        "it tags in place instead of duplicating or restructuring "
+                        "them; if a needed file is genuinely missing from the plan, "
+                        "make the minimal change and say so. Findings:\n\n"
+                        + (findings or "")
+                    )
+
+            # Acceptance-criteria review: an independent agent only runs once the
+            # command gates are green, and its FAIL flows back like a gate failure.
+            # The global switch (settings.review_enabled) is the master; a spec's
+            # `type` can additionally skip it (see specs.review_required).
+            review_ok = None
+            if verify_ok and settings.review_enabled and review_required(spec.type):
+                panel = spec.review_panel if spec.review_panel is not None else settings.review_panel
+                rlog = log_base / f"attempt-{attempt}.review.log"
+                reporter.review_start(settings.review_model, panel)
+                t0 = time.monotonic()
+                review_ok, findings, verdicts = review_acceptance(
+                    spec, settings.project_dir, settings.review_model,
+                    settings.claude_bin, settings.driver, rlog,
+                    settings.max_failure_chars, settings.agent_timeout,
+                    panel, settings.debug, settings.terminal, settings.debug_confirm,
+                )
+                elapsed = time.monotonic() - t0
+                reporter.review_panel(verdicts)
+                reporter.review_result(review_ok, elapsed, rlog, verdicts)
+                if not review_ok:
+                    verify_ok = False
+                    failure_report = (
+                        "An independent reviewer judged the acceptance criteria "
+                        "NOT yet met. Its findings (address every unmet criterion):"
+                        "\n\n" + (findings or "")
+                    )
+
+            rec["attempts_log"].append({
+                "attempt": attempt, "time": run_ts, "ok": verify_ok,
+                "failed_cmds": failed_cmds, "structure_ok": structure_ok,
+                "review_ok": review_ok, "claude_log": str(claude_log),
+            })
+
+            if verify_ok:
+                commit = None
+                if is_git_repo(settings.project_dir):
+                    commit = git_commit(
+                        settings.project_dir,
+                        f"{spec.id} {spec.title}",
+                        spec.id,
+                        settings.coding_model,
+                        settings.claude_bin,
+                        settings.driver,
+                        log_base / f"attempt-{attempt}.commit.log",
+                        settings.agent_timeout,
+                        settings.debug,
+                        settings.terminal,
+                    )
+                    reporter.committed(commit)
+                else:
+                    reporter.commit_skipped()
+                rec.update(status="passed", attempts=attempt, commit=commit,
+                           updated_at=_now())
+                state.save()
+                reporter.spec_passed(spec, attempt)
+                _emit_spec_outcome(
+                    status="passed", attempt=attempt, settings=settings,
+                    commit=commit, spec_t0=spec_t0, failed_cmds=failed_cmds,
+                    structure_ok=structure_ok, review_ok=review_ok,
+                    log_base=log_base,
+                )
+                return "passed"
+
+            failure_history.append({"attempt": attempt, "report": failure_report})
+            rec.update(status="failed", attempts=attempt, updated_at=_now())
             state.save()
-            reporter.spec_passed(spec, attempt)
-            return "passed"
 
-        failure_history.append({"attempt": attempt, "report": failure_report})
-        rec.update(status="failed", attempts=attempt, updated_at=_now())
-        state.save()
-
-    reporter.spec_failed(spec, settings.max_attempts, log_base)
-    return "failed"
+        reporter.spec_failed(spec, settings.max_attempts, log_base)
+        _emit_spec_outcome(
+            status="failed", attempt=attempt, settings=settings,
+            commit=None, spec_t0=spec_t0, failed_cmds=failed_cmds,
+            structure_ok=structure_ok, review_ok=review_ok, log_base=log_base,
+        )
+        return "failed"
+    finally:
+        telemetry.clear_spec_context()
 
 
 def _finish_feature_group(base_branch: str, branch: str, group_specs: list[Spec],
