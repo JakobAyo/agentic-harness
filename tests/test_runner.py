@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from harness_core import runner, telemetry
+from harness_core.agent import GATE_SECTION_SEPARATOR
 from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
 from harness_core.git import current_branch
@@ -58,6 +59,15 @@ class RunGatesTests(unittest.TestCase):
         self.assertIn("$ build", report)
         self.assertIn("build output kaboom", report)
         self.assertNotIn("tests ok", report)
+        # Sections are joined with the separator the failure-history renderer
+        # in agent.py splits on, so each failing gate gets its own budget.
+        self.assertEqual(
+            report,
+            GATE_SECTION_SEPARATOR.join([
+                "$ lint\n(exit 1)\n\nlint output boom",
+                "$ build\n(exit 2)\n\nbuild output kaboom",
+            ]),
+        )
 
     def test_all_gates_passing_yields_no_failure_report(self):
         cmds = ["lint", "test"]

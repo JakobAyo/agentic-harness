@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from harness_core import telemetry
-from harness_core.agent import build_prompt, invoke_agent
+from harness_core.agent import GATE_SECTION_SEPARATOR, build_prompt, invoke_agent
 from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
 from harness_core.review import parse_verdict
@@ -110,6 +110,58 @@ class FailureHistoryTests(unittest.TestCase):
 
         history_section = prompt.split("## Your previous attempts did NOT pass", 1)[1]
         self.assertLess(len(history_section), 1500)
+
+    def test_small_first_gate_and_huge_second_gate_both_reach_the_coder(self):
+        small_section = "$ lint\n(exit 1)\n\nlint output boom"
+        huge_section = "$ pytest\n(exit 1)\n\n" + ("F" * 20000) + "AssertionError: boom"
+        report = GATE_SECTION_SEPARATOR.join([small_section, huge_section])
+        history = [{"attempt": 1, "report": report}]
+
+        prompt = build_prompt(_spec(), history, max_failure_chars=2000)
+
+        self.assertIn("$ lint", prompt)
+        self.assertIn("lint output boom", prompt)
+        self.assertIn("$ pytest", prompt)
+        self.assertIn("AssertionError: boom", prompt)
+        self.assertIn("truncated", prompt)
+        history_section = prompt.split("## Your previous attempts did NOT pass", 1)[1]
+        self.assertLess(len(history_section), 2600)
+
+    def test_two_huge_gates_both_survive_within_budget(self):
+        huge_a = "$ lint\n(exit 1)\n\n" + ("A" * 20000) + "TAIL_A"
+        huge_b = "$ pytest\n(exit 1)\n\n" + ("B" * 20000) + "TAIL_B"
+        report = GATE_SECTION_SEPARATOR.join([huge_a, huge_b])
+        history = [{"attempt": 1, "report": report}]
+
+        prompt = build_prompt(_spec(), history, max_failure_chars=2000)
+
+        self.assertIn("$ lint", prompt)
+        self.assertIn("TAIL_A", prompt)
+        self.assertIn("$ pytest", prompt)
+        self.assertIn("TAIL_B", prompt)
+        self.assertIn("truncated", prompt)
+        history_section = prompt.split("## Your previous attempts did NOT pass", 1)[1]
+        self.assertLess(len(history_section), 2600)
+
+    def test_single_gate_report_still_gets_a_plain_tail_of_the_whole_budget(self):
+        section = "$ pytest\n(exit 1)\n\n" + ("Z" * 5000) + "TAIL_Z"
+        history = [{"attempt": 1, "report": section}]
+
+        prompt = build_prompt(_spec(), history, max_failure_chars=1000)
+
+        self.assertIn("TAIL_Z", prompt)
+        self.assertNotIn("truncated", prompt)
+
+    def test_non_gate_report_is_rendered_exactly_as_today(self):
+        report = ("The spec's `## Files` plan was NOT followed. Findings:\n\n"
+                  + ("x" * 3000) + "TAIL_END")
+        history = [{"attempt": 1, "report": report}]
+
+        prompt = build_prompt(_spec(), history, max_failure_chars=500)
+
+        self.assertIn("TAIL_END", prompt)
+        self.assertNotIn("truncated", prompt)
+        self.assertNotIn("The spec's `## Files` plan", prompt)
 
 
 _COMPOSITION_RE = re.compile(

@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .agent import build_prompt, invoke_agent
+from .agent import GATE_SECTION_SEPARATOR, build_prompt, invoke_agent
 from .commands import run_command
 from .config import Settings
 from .docs import update_changelog, update_readme_best_effort
@@ -63,7 +63,7 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
 
     if not sections:
         return True, None, []
-    return False, "\n\n---\n\n".join(sections), failed_cmds
+    return False, GATE_SECTION_SEPARATOR.join(sections), failed_cmds
 
 
 _DIFF_CAP_BYTES = 5_000_000
