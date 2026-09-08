@@ -432,8 +432,11 @@ class AgentCallTelemetryTests(unittest.TestCase):
         self.addCleanup(telemetry.reset_for_tests)
 
     def _events(self, root: Path, slug: str, run_id: str) -> list[dict]:
+        # Filter out begin_run's own run_start event: these tests are only
+        # about the agent_call event invoke_agent emits.
         path = root / slug / "_runs" / run_id / "events.jsonl"
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return [e for e in events if e["event_type"] == "agent_call"]
 
     def test_headless_call_emits_one_agent_call_with_expected_fields(self):
         prompt = build_prompt(_spec(), None)
