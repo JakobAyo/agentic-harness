@@ -141,5 +141,36 @@ class ReviewResultPanelSummaryTests(unittest.TestCase):
         self.assertIn("1/3 passed", out)
 
 
+class CommitReportingTests(unittest.TestCase):
+    """Spec S-015: a commit that never happened on a clean tree ("nothing to
+    commit") must read distinctly from one that never happened on a dirty
+    tree (the work is still uncommitted -- a failure the harness retries).
+    """
+
+    def test_sha_renders_as_committed(self):
+        reporter, stream = _reporter()
+        reporter.committed("abc123def4567890")
+        out = stream.getvalue()
+        self.assertIn("committed", out)
+        self.assertIn("abc123def456", out)
+        self.assertNotIn("nothing to commit", out)
+        self.assertNotIn("NOT committed", out)
+
+    def test_none_on_a_clean_tree_renders_as_nothing_to_commit(self):
+        reporter, stream = _reporter()
+        reporter.committed(None)
+        out = stream.getvalue()
+        self.assertIn("nothing to commit", out)
+        self.assertNotIn("NOT committed", out)
+
+    def test_none_on_a_dirty_tree_warns_distinctly_and_points_at_the_log(self):
+        reporter, stream = _reporter()
+        reporter.commit_uncommitted(Path("/tmp/attempt-1.commit.log"))
+        out = stream.getvalue()
+        self.assertIn("NOT committed", out)
+        self.assertIn("/tmp/attempt-1.commit.log", out)
+        self.assertNotIn("nothing to commit", out)
+
+
 if __name__ == "__main__":
     unittest.main()

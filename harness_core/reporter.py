@@ -266,6 +266,18 @@ class Reporter:
         else:
             self._w(self._c(f"   {dot} nothing to commit", "dim"))
 
+    def commit_uncommitted(self, log_path) -> None:
+        """The commit step made no commit while the working tree is still
+        dirty -- distinct from `committed(None)`'s genuine "nothing to
+        commit". This is the case that fails the attempt, so it warns rather
+        than fading into the dim "nothing to commit" line.
+        """
+        mark = self._glyph("⚠", "!")
+        arrow = self._glyph("→", "->")
+        self._w(self._c(f"   {mark} work NOT committed", "bold", "yellow")
+                + self._c(f" (working tree still dirty)  {arrow} {log_path}",
+                         "yellow"))
+
     def commit_skipped(self) -> None:
         self._w(self._c("   ! git commit skipped (project dir is not a git repo)",
                         "yellow"))

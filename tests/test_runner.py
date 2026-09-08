@@ -359,6 +359,139 @@ def _init_repo(project_dir: Path) -> str:
     return current_branch(project_dir)
 
 
+class CommitOutcomeTests(unittest.TestCase):
+    """Spec S-015: the three outcomes of `process_spec`'s commit step -- a
+    commit made, no commit on a dirty tree, and no commit on a clean tree --
+    must be told apart. Only the dirty-tree case is a failure; a spec must
+    never be stored as `status: "passed"` when its work never landed.
+    """
+
+    def _make_settings(self, project_dir: Path, state_dir: Path,
+                       max_attempts: int = 1) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            structure_gate_enabled=False,
+            max_attempts=max_attempts,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
+            debug_confirm=False,
+        )
+
+    def _spec(self, state_dir: Path) -> Spec:
+        return Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                    path=state_dir / "S-1.md", content_hash="hash")
+
+    def _fake_git_commit(self, project_dir, message, spec_id, model="model",
+                         bin="claude", driver=None, log_path=None, timeout=60,
+                         debug=False, terminal=None):
+        _run_git(project_dir, "add", "-A")
+        _run_git(project_dir, "commit", "-q", "-m", message)
+        return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
+
+    def _dirtying_invoke_agent(self, prompt, proj, model, *, access, bin,
+                               driver, log_path, timeout, log_composition=False,
+                               debug=False, terminal=None, stage=None):
+        (proj / "a.txt").write_text("a", encoding="utf-8")
+        return True, ""
+
+    def test_commit_made_passes_the_spec_and_stores_the_sha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._spec(state_dir)
+
+            with patch.object(runner, "invoke_agent",
+                              side_effect=self._dirtying_invoke_agent), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            rec = state.record(spec.id)
+            self.assertEqual(rec["status"], "passed")
+            self.assertIsNotNone(rec["commit"])
+            reporter.committed.assert_called_once()
+            self.assertEqual(reporter.committed.call_args[0][0], rec["commit"])
+            reporter.commit_uncommitted.assert_not_called()
+
+    def test_no_commit_on_a_dirty_tree_fails_the_attempt_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=2)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._spec(state_dir)
+
+            with patch.object(runner, "invoke_agent",
+                              side_effect=self._dirtying_invoke_agent), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            # Gates/structure/review were all green, but HEAD never moved and
+            # real, uncommitted changes are still sitting in the tree -- that
+            # must never be stored as a pass.
+            self.assertEqual(status, "failed")
+            rec = state.record(spec.id)
+            self.assertNotEqual(rec["status"], "passed")
+            self.assertIsNone(rec.get("commit"))
+            # The retry loop actually ran a second attempt, not just one.
+            self.assertEqual(reporter.attempt_start.call_count, 2)
+            reporter.commit_uncommitted.assert_called()
+            reporter.committed.assert_not_called()
+
+    def test_no_commit_on_a_clean_tree_is_distinct_and_still_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._spec(state_dir)
+
+            # The coder makes no change at all -- a genuinely clean tree.
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            rec = state.record(spec.id)
+            self.assertEqual(rec["status"], "passed")
+            self.assertIsNone(rec["commit"])
+            reporter.committed.assert_called_once_with(None)
+            reporter.commit_uncommitted.assert_not_called()
+
+
 class FeatureBranchGroupingTests(unittest.TestCase):
     """`run_specs` groups consecutive same-`branch` specs onto one feature
     branch, always forked from the run's starting branch -- exercised
@@ -858,7 +991,8 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
                                return_value=(True, None, True)) as struct_mock, \
                  patch.object(runner, "review_acceptance",
                                return_value=(True, None, [])), \
-                 patch.object(runner, "git_commit", return_value=None):
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "working_tree_clean", return_value=True):
                 runner.process_spec(spec, ["true"], state, settings, reporter)
 
             # Call: review_structure(spec, project_dir, model, bin, driver,
@@ -998,7 +1132,8 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
                                return_value=(True, None, True)) as struct_mock, \
                  patch.object(runner, "review_acceptance",
                                return_value=(True, None, [])), \
-                 patch.object(runner, "git_commit", return_value=None):
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "working_tree_clean", return_value=True):
                 runner.process_spec(spec, ["true"], state, settings, reporter)
 
             # Call: review_structure(spec, project_dir, model, bin, driver,
@@ -1346,7 +1481,8 @@ class AttemptEndDiffAndSignalTests(unittest.TestCase):
 
             with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
-                 patch.object(runner, "git_commit", return_value=None):
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "working_tree_clean", return_value=True):
                 status = runner.process_spec(spec, ["true"], state, settings, reporter)
 
             self.assertEqual(status, "passed")
@@ -1607,7 +1743,8 @@ class AttemptEndDiffAndSignalTests(unittest.TestCase):
 
             with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
-                 patch.object(runner, "git_commit", return_value=None):
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "working_tree_clean", return_value=True):
                 status = runner.process_spec(spec, ["true"], state, settings, reporter)
 
             self.assertEqual(status, "passed")

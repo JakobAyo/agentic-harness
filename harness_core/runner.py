@@ -13,7 +13,7 @@ from .docs import update_changelog, update_readme_best_effort
 from .environment import resolve_profile
 from .git import (
     current_branch, git_commit, is_git_repo, merge_branch, switch_branch,
-    tree_fingerprint, working_tree_diff,
+    tree_fingerprint, working_tree_clean, working_tree_diff,
 )
 from .reporter import Reporter
 from .review import review_acceptance
@@ -293,6 +293,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             if verify_ok:
                 commit = None
                 if is_git_repo(settings.project_dir):
+                    commit_log = log_base / f"attempt-{attempt}.commit.log"
                     commit = git_commit(
                         settings.project_dir,
                         f"{spec.id} {spec.title}",
@@ -300,25 +301,45 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                         settings.coding_model,
                         settings.claude_bin,
                         settings.driver,
-                        log_base / f"attempt-{attempt}.commit.log",
+                        commit_log,
                         settings.agent_timeout,
                         settings.debug,
                         settings.terminal,
                     )
-                    reporter.committed(commit)
+                    if commit is not None:
+                        reporter.committed(commit)
+                    elif working_tree_clean(settings.project_dir):
+                        reporter.committed(None)
+                    else:
+                        # The coder's (or gates'/reviewer's) changes are real
+                        # and still sitting in the working tree -- HEAD just
+                        # never moved. Treating this as a pass would let the
+                        # next spec's coder run on top of uncommitted work, or
+                        # lose it to a later `git clean`. Fail the attempt
+                        # instead, exactly like a gate or review failure.
+                        reporter.commit_uncommitted(commit_log)
+                        verify_ok = False
+                        failure_report = (
+                            "The commit step did not create a commit, and the "
+                            "working tree still has uncommitted changes -- this "
+                            "spec's work was never committed. Commit it now. "
+                            f"See the commit step's log: {commit_log}"
+                        )
                 else:
                     reporter.commit_skipped()
-                rec.update(status="passed", attempts=attempt, commit=commit,
-                           updated_at=_now())
-                state.save()
-                reporter.spec_passed(spec, attempt)
-                _emit_spec_outcome(
-                    status="passed", attempt=attempt, settings=settings,
-                    commit=commit, spec_t0=spec_t0, failed_cmds=failed_cmds,
-                    structure_ok=structure_ok, review_ok=review_ok,
-                    log_base=log_base,
-                )
-                return "passed"
+
+                if verify_ok:
+                    rec.update(status="passed", attempts=attempt, commit=commit,
+                               updated_at=_now())
+                    state.save()
+                    reporter.spec_passed(spec, attempt)
+                    _emit_spec_outcome(
+                        status="passed", attempt=attempt, settings=settings,
+                        commit=commit, spec_t0=spec_t0, failed_cmds=failed_cmds,
+                        structure_ok=structure_ok, review_ok=review_ok,
+                        log_base=log_base,
+                    )
+                    return "passed"
 
             failure_history.append({"attempt": attempt, "report": failure_report})
             rec.update(status="failed", attempts=attempt, updated_at=_now())
