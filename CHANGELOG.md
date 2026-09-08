@@ -6,6 +6,62 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-09-08
+
+### Added
+- **Telemetry**: the harness now keeps a local, per-machine record of its own
+  runs so that bugs and performance problems in the harness itself can be
+  diagnosed after the fact. It is local-only, always on for now, and never
+  uploaded anywhere; a future version will add a single opt-in prompt before
+  the code is shared more widely. `HARNESS_TELEMETRY_DIR` / `--telemetry-dir`
+  points the sink at a central directory shared across every project the
+  harness runs on, defaulting to the OS-appropriate per-machine data dir
+  (`$XDG_DATA_HOME/agentic-harness/telemetry` on Linux, Application Support on
+  macOS, `%LOCALAPPDATA%` on Windows). Every write is best-effort: a telemetry
+  failure never breaks a run. See the new **Telemetry** section of the README
+  for the full layout and event schema.
+- **A diagnostic event stream per spec.** Each run writes an `events.jsonl`
+  under `<project-slug>/<spec-id>/<run-id>/`, one JSON object per line with a
+  common envelope (`schema_version`, `event_type`, `timestamp`, `run_id`,
+  `harness_version`, `driver`, `project_slug`, `spec_id`, `spec_content_hash`,
+  `attempt`, `stage`) plus event-specific fields:
+  - `agent_call` — one coder/review/commit agent invocation, with the driver's
+    own usage data (tokens, cost, duration, turns) parsed out of the JSON
+    envelope, the call outcome, and a hash of the prompt template. Emitted on
+    every `invoke_agent` path: headless, debug uncaptured, debug session, and
+    exception.
+  - `gate_run` — one verification gate command's result (exit code, duration,
+    output size).
+  - `verdict` — one acceptance-review panel member's or structure reviewer's
+    PASS/FAIL verdict for an attempt.
+  - `attempt_end` — one spec attempt finished, pass or fail.
+  - `spec_outcome` — a spec's final outcome for the run (status, attempts used,
+    commit).
+  - `run_crash` — the run stopped on an unhandled error.
+- **No-progress loop signals** on `attempt_end`, to spot a spec stuck failing
+  the same way attempt after attempt: `identical_to_previous` (this attempt's
+  normalised failure report hashes identically to the previous one's),
+  `failure_similarity_to_previous` (a `0.0`–`1.0` similarity ratio), and
+  `files_changed_by_coder` (files the coder step itself touched, measured
+  around that step only, not the gates). The attempt loop also fingerprints
+  the project tree before and after each coder step and writes a size-capped
+  `attempt-N.diff`.
+- **A self-contained per-spec bundle.** When a spec finishes, its bundle holds
+  the full agent prompts and transcripts (coder, structure reviewer,
+  acceptance reviewer(s), committer), the target project's per-attempt diffs,
+  full gate output, the spec text as run, that spec's `state.json` entry, and
+  the effective settings for it — enough to reconstruct the run without the
+  original working tree. Each finalised bundle appends one line to
+  `index.jsonl` at the telemetry root, which is the entry point for reading
+  the whole store across projects.
+- **A run-level record** in `_runs/<run-id>/`: `run.json` captures argv, cwd,
+  planned spec ids, a settings snapshot, and the exit code, and `events.jsonl`
+  there holds events emitted outside any spec (preflight, run-level errors).
+  An unhandled error additionally writes `crash.json` with the traceback.
+  Telegram credentials (`--telegram-token` / `--telegram-chat-id` and their
+  values) are redacted from `run.json`'s `argv` and never written anywhere in
+  telemetry.
+
 ## [0.7.0] - 2026-07-29
 
 ### Added
@@ -273,6 +329,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.8.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.6.0
 [0.5.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.5.0

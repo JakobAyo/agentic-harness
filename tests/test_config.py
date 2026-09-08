@@ -136,6 +136,21 @@ class DebugConfirmModeTests(unittest.TestCase):
             self.assertFalse(defaults["debug_confirm"], f"{off!r} should mean off")
 
 
+class TelemetryDirDefaultTests(unittest.TestCase):
+    def test_defaults_to_none(self):
+        with patch.dict("os.environ", {}, clear=True):
+            defaults = env_defaults()
+
+        self.assertIsNone(defaults["telemetry_dir"])
+
+    def test_harness_telemetry_dir_env_var_overrides_the_default(self):
+        with patch.dict("os.environ", {"HARNESS_TELEMETRY_DIR": "/tmp/telemetry"},
+                        clear=True):
+            defaults = env_defaults()
+
+        self.assertEqual(defaults["telemetry_dir"], "/tmp/telemetry")
+
+
 class UnknownDriverTests(unittest.TestCase):
     def test_unknown_harness_driver_fails_fast(self):
         with patch.dict("os.environ", {"HARNESS_DRIVER": "bogus"}, clear=True):
