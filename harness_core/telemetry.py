@@ -86,6 +86,7 @@ Each line in an `events.jsonl` is one JSON object with envelope keys
 `driver`, `project_slug`, `spec_id`, `spec_content_hash`, `attempt`, `stage`)
 plus event-specific fields. Event types emitted by the harness:
 
+  run_start      -- a run began: run id, planned spec ids, run metadata
   agent_call     -- one coder/review/commit agent invocation
   gate_run       -- one verification gate command
   verdict        -- an acceptance-review verdict
@@ -214,7 +215,9 @@ def begin_run(settings, specs: list | None = None, *, gates: list[str] | None = 
     `specs` (the run's planned specs, in order) and `gates`/`stack` (the
     run-wide resolved gates and stack, as `cli.main` already computes them)
     feed `run.json`'s `planned_spec_ids` and `settings` snapshot; `argv`
-    defaults to `sys.argv`.
+    defaults to `sys.argv`. The snapshot's `gates` stays the run-wide
+    default, and `gates_by_spec` records what each planned spec will
+    actually run: its own `verify:` override, or `gates` otherwise.
 
     Best-effort: on failure this warns once and leaves telemetry inactive
     (`current_run_id()` stays `None`, `emit` stays a no-op) rather than
@@ -241,19 +244,27 @@ def begin_run(settings, specs: list | None = None, *, gates: list[str] | None = 
         _last_stage = None
 
     start_monotonic = time.monotonic()
+    default_gates = gates if gates is not None else []
     snapshot = settings_snapshot(
-        settings, gates=(gates if gates is not None else []),
+        settings, gates=default_gates,
         stack=(stack if stack is not None else "auto"),
         review_panel=settings.review_panel,
     )
+    snapshot["gates_by_spec"] = {
+        s.id: (s.verify if s.verify is not None else list(default_gates))
+        for s in (specs or [])
+    }
+    planned_spec_ids = [s.id for s in specs] if specs is not None else []
+    resolved_argv = redact_argv(argv if argv is not None else sys.argv)
+    cwd = os.getcwd()
     run_json_path = run_dir / "run.json"
     data = {
         "run_id": run_id,
         "started_at": _timestamp(),
-        "argv": redact_argv(argv if argv is not None else sys.argv),
-        "cwd": os.getcwd(),
+        "argv": resolved_argv,
+        "cwd": cwd,
         "specs_path": str(settings.specs),
-        "planned_spec_ids": [s.id for s in specs] if specs is not None else [],
+        "planned_spec_ids": planned_spec_ids,
         "settings": snapshot,
         "ended_at": None,
         "exit_code": None,
@@ -265,9 +276,18 @@ def begin_run(settings, specs: list | None = None, *, gates: list[str] | None = 
         _warn_once(f"could not write run.json: {e}")
         run_json_path = None
 
+    try:
+        (run_dir / "settings.json").write_text(
+            json.dumps(snapshot, indent=2), encoding="utf-8")
+    except OSError as e:
+        _warn_once(f"could not write settings.json: {e}")
+
     with _lock:
         _run_json_path = run_json_path
         _run_start_monotonic = start_monotonic
+
+    emit("run_start", planned_spec_ids=planned_spec_ids, argv=resolved_argv,
+         cwd=cwd, specs_path=str(settings.specs))
     return run_id
 
 

@@ -20,6 +20,58 @@ def _condense(text: str, limit: int) -> str:
     return flat[:max(limit - 1, 0)] + "…"
 
 
+# `_run_gates` in runner.py joins one section per failing gate with this
+# separator. It is defined here, next to the renderer that splits on it, so
+# neither module has to hardcode the other's format -- a report with no
+# separator in it is just a one-section report and needs no special case.
+GATE_SECTION_SEPARATOR = "\n\n---\n\n"
+
+_TRUNCATION_MARKER = "[... truncated ...]\n"
+
+
+def _distribute_budget(sizes: list[int], total_budget: int) -> list[int]:
+    """Water-fill `total_budget` across `sizes`: a section that fits inside
+    its fair share keeps its full size, and the leftover goes to the
+    remaining (larger) sections' shares."""
+    remaining_budget = max(total_budget, 0)
+    remaining_count = len(sizes)
+    budgets = [0] * len(sizes)
+    for i in sorted(range(len(sizes)), key=lambda i: sizes[i]):
+        share = remaining_budget // remaining_count
+        budgets[i] = min(sizes[i], share)
+        remaining_budget -= budgets[i]
+        remaining_count -= 1
+    return budgets
+
+
+def _render_gate_section(section: str, budget: int) -> str:
+    """Render one gate's `$ cmd\\n(exit N)\\n\\n<output>` section within
+    `budget` chars, keeping the command/exit-code header intact and taking
+    the tail of the output -- marked as truncated when it had to be cut."""
+    if len(section) <= budget:
+        return section
+    header, sep, output = section.partition("\n\n")
+    if not sep:
+        return section[-budget:] if budget > 0 else ""
+    avail = max(budget - len(header) - len(sep) - len(_TRUNCATION_MARKER), 0)
+    tail = output[-avail:] if avail else ""
+    return f"{header}{sep}{_TRUNCATION_MARKER}{tail}"
+
+
+def _render_latest_report(report: str, budget: int) -> str:
+    """Render the most recent attempt's report within `budget` chars. A
+    multi-gate report (sections joined by `GATE_SECTION_SEPARATOR`) gets its
+    budget split per gate so every failing gate survives; anything else
+    (a single gate, or a structure/review failure) keeps today's behaviour
+    of a plain tail."""
+    sections = report.split(GATE_SECTION_SEPARATOR)
+    if len(sections) <= 1:
+        return report[-budget:]
+    budgets = _distribute_budget([len(s) for s in sections], budget)
+    rendered = [_render_gate_section(s, b) for s, b in zip(sections, budgets)]
+    return GATE_SECTION_SEPARATOR.join(rendered)
+
+
 def _render_failure_history(history: list[dict], max_chars: int) -> list[str]:
     """Render every prior failed attempt into prompt lines within `max_chars`
     total -- older attempts condensed, the most recent shown in full (or as
@@ -50,7 +102,7 @@ def _render_failure_history(history: list[dict], max_chars: int) -> list[str]:
         "",
         f"### Attempt {latest['attempt']} (most recent)",
         "```",
-        latest["report"][-latest_budget:],
+        _render_latest_report(latest["report"], latest_budget),
         "```",
     ]
     return lines

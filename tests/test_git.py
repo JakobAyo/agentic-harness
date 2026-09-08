@@ -89,6 +89,25 @@ class SpecTrailerTests(unittest.TestCase):
             capped.assert_not_called()
             attached.assert_called_once()
 
+    def test_prompt_forbids_questions_and_requires_trailer_with_balanced_quoting(self):
+        """Spec S-014: the committer must never stop to ask -- it commits."""
+        with tempfile.TemporaryDirectory() as tmp:
+            captured = {}
+
+            def fake_run_capped(cmd, **kwargs):
+                captured["cmd"] = cmd
+                return 0, "committed", "", False
+
+            with patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
+                git_commit(Path(tmp), "S-014 Make committer commit", "S-014",
+                          "model", "claude", ClaudeDriver(), Path(tmp) / "log.txt")
+
+            prompt = captured["cmd"][2]
+            self.assertFalse(prompt.startswith('"'))
+            self.assertIn("unattended", prompt)
+            self.assertIn("Do not ask a question", prompt)
+            self.assertIn("Spec: S-014", prompt)
+
     def test_passes_stage_commit(self):
         """Spec S-005: the git-committer's invoke_agent call is tagged with
         stage="commit" for telemetry."""

@@ -148,6 +148,25 @@ class Reporter:
         self._outcomes.append(
             {"status": "skipped", "id": spec.id, "title": spec.title})
 
+    def baseline_start(self) -> None:
+        mark = self._glyph("◆", "*")
+        self._w(self._c(f"   {mark} baseline", "magenta")
+                + self._c(" · measuring pre-existing gate failures", "dim"))
+
+    def baseline_result(self, failed_cmds: list[str]) -> None:
+        if not failed_cmds:
+            self._w(self._c("     no pre-existing failures", "dim"))
+            return
+        mark = self._glyph("⚠", "!")
+        self._w(self._c(f"     {mark} pre-existing failure(s), not counted against "
+                        "this spec: ", "yellow")
+                + ", ".join(failed_cmds))
+
+    def baseline_skipped(self, reason: str) -> None:
+        mark = self._glyph("⚠", "!")
+        self._w(self._c(f"   {mark} baseline skipped ", "bold", "yellow")
+                + self._c(f"({reason}) -- every gate failure counts as usual", "yellow"))
+
     def attempt_start(self, attempt: int, total: int, model: str) -> None:
         mark = self._glyph("⟳", ">")
         self._w(self._c(f"   {mark} attempt {attempt}/{total}", "bold", "blue")
@@ -266,6 +285,18 @@ class Reporter:
         else:
             self._w(self._c(f"   {dot} nothing to commit", "dim"))
 
+    def commit_uncommitted(self, log_path) -> None:
+        """The commit step made no commit while the working tree is still
+        dirty -- distinct from `committed(None)`'s genuine "nothing to
+        commit". This is the case that fails the attempt, so it warns rather
+        than fading into the dim "nothing to commit" line.
+        """
+        mark = self._glyph("⚠", "!")
+        arrow = self._glyph("→", "->")
+        self._w(self._c(f"   {mark} work NOT committed", "bold", "yellow")
+                + self._c(f" (working tree still dirty)  {arrow} {log_path}",
+                         "yellow"))
+
     def commit_skipped(self) -> None:
         self._w(self._c("   ! git commit skipped (project dir is not a git repo)",
                         "yellow"))
@@ -296,6 +327,28 @@ class Reporter:
                                "title": spec.title, "attempts": attempts,
                                "elapsed": elapsed})
 
+    def spec_stalled(self, spec, attempts: int, streak: int, log_base) -> None:
+        """A spec aborted early because the coder stopped making progress:
+        `streak` consecutive attempts each changed no files and repeated
+        (near-)identically the previous attempt's failure (see
+        runner.STALL_THRESHOLD_ATTEMPTS). Reported distinctly from
+        `spec_failed`'s "exhausted every attempt" so a human scanning run
+        output can tell a stuck coder from one that kept trying different
+        things and simply ran out of attempts.
+        """
+        elapsed = time.monotonic() - self._spec_start
+        mark = self._c(self._glyph("✗", "[STALL]"), "bold", "red")
+        self._w(f"   {mark} "
+                + self._c(f"STALL · {spec.id}", "bold", "red")
+                + self._c(f" · coder stopped making progress "
+                          f"({streak} consecutive attempts, no files changed, "
+                          f"same failure repeated)", "dim"))
+        self._w(self._c(f"     aborted after {attempts} attempt(s) · logs: {log_base}",
+                        "dim"))
+        self._outcomes.append({"status": "stalled", "id": spec.id,
+                               "title": spec.title, "attempts": attempts,
+                               "elapsed": elapsed})
+
     def spec_failed(self, spec, attempts: int, log_base) -> None:
         elapsed = time.monotonic() - self._spec_start
         mark = self._c(self._glyph("✗", "[FAIL]"), "bold", "red")
@@ -316,6 +369,7 @@ class Reporter:
         glyphs = {
             "passed": (self._glyph("✓", "ok"), "green"),
             "failed": (self._glyph("✗", "X"), "red"),
+            "stalled": (self._glyph("✗", "X"), "red"),
             "skipped": (self._glyph("⊘", "-"), "dim"),
         }
         for o in self._outcomes:
@@ -330,6 +384,8 @@ class Reporter:
                 tail = f"{o['attempts']} att · {_fmt_dur(o['elapsed'])}"
                 if o["status"] == "failed":
                     tail = self._c("failed · " + tail, "red")
+                elif o["status"] == "stalled":
+                    tail = self._c("stalled · " + tail, "red")
                 else:
                     tail = self._c(tail, "dim")
                 row += tail

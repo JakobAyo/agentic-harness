@@ -212,15 +212,17 @@ class EmitRoutingAndEnvelopeTests(unittest.TestCase):
         return [json.loads(line) for line in lines]
 
     def test_emit_without_spec_context_writes_to_the_runs_scoped_file(self):
+        # begin_run (in setUp) already emitted a run_start event here.
         telemetry.emit("agent_call", foo="bar")
 
         path = self.root / self.slug / "_runs" / self.run_id / "events.jsonl"
         events = self._read_events(path)
 
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["event_type"], "agent_call")
-        self.assertEqual(events[0]["foo"], "bar")
-        self.assertIsNone(events[0]["spec_id"])
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["event_type"], "run_start")
+        self.assertEqual(events[1]["event_type"], "agent_call")
+        self.assertEqual(events[1]["foo"], "bar")
+        self.assertIsNone(events[1]["spec_id"])
 
     def test_emit_with_spec_context_writes_to_the_spec_scoped_file(self):
         telemetry.set_spec_context("S-004", "deadbeef")
@@ -238,8 +240,11 @@ class EmitRoutingAndEnvelopeTests(unittest.TestCase):
         self.assertEqual(event["stage"], "verify")
         self.assertEqual(event["command"], "pytest")
 
+        # The gate_run event must not have landed in the run-scoped file
+        # alongside begin_run's own run_start event.
         run_scoped = self.root / self.slug / "_runs" / self.run_id / "events.jsonl"
-        self.assertFalse(run_scoped.exists())
+        run_scoped_events = self._read_events(run_scoped)
+        self.assertEqual([e["event_type"] for e in run_scoped_events], ["run_start"])
 
     def test_clear_spec_context_routes_back_to_the_runs_scoped_file(self):
         telemetry.set_spec_context("S-004", "deadbeef")
@@ -277,12 +282,13 @@ class EmitRoutingAndEnvelopeTests(unittest.TestCase):
         path = self.root / self.slug / "_runs" / self.run_id / "events.jsonl"
         raw_lines = path.read_text(encoding="utf-8").splitlines()
 
-        self.assertEqual(len(raw_lines), 3)
+        # begin_run (in setUp) already emitted a leading run_start line.
+        self.assertEqual(len(raw_lines), 4)
         for line in raw_lines:
             self.assertFalse(line.startswith(" "))  # no pretty-printed indent
             json.loads(line)  # each line stands alone as valid JSON
         types = [json.loads(line)["event_type"] for line in raw_lines]
-        self.assertEqual(types, ["agent_call", "gate_run", "verdict"])
+        self.assertEqual(types, ["run_start", "agent_call", "gate_run", "verdict"])
 
 
 class PromptTemplateHashTests(unittest.TestCase):
@@ -410,23 +416,28 @@ class NeverRaisesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "telemetry"
             settings = _settings(Path(d) / "project", root)
-            run_id = telemetry.begin_run(settings)
+            telemetry.begin_run(settings)
             slug = telemetry.project_slug(settings.project_dir)
-            run_dir = root / slug / "_runs" / run_id
+            slug_dir = root / slug
 
-            # chmod the leaf run dir itself (not an ancestor): it already
-            # exists, so `mkdir(parents=True, exist_ok=True)` still succeeds,
-            # but creating the new `events.jsonl` file inside it must fail.
-            run_dir.chmod(0o500)  # read+execute only: no new files inside it
+            # Route to a spec-scoped events.jsonl that has never been created
+            # (begin_run's own run_start event only ever touches _runs/).
+            telemetry.set_spec_context("S-004", "deadbeef")
+            spec_events_path = slug_dir / "S-004" / telemetry.current_run_id() / "events.jsonl"
+
+            # chmod the project-slug dir itself (not an ancestor): it already
+            # exists, so this is the first directory whose write permission
+            # actually gates creating the new `S-004/<run-id>/` subtree.
+            slug_dir.chmod(0o500)  # read+execute only: no new entries inside it
             try:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     telemetry.emit("agent_call")  # must not raise
                     telemetry.emit("gate_run")  # must not add a 2nd warning
             finally:
-                run_dir.chmod(stat.S_IRWXU)
+                slug_dir.chmod(stat.S_IRWXU)
 
-            self.assertFalse((run_dir / "events.jsonl").exists())
+            self.assertFalse(spec_events_path.exists())
             warnings = [line for line in stderr.getvalue().splitlines()
                         if line.startswith("[telemetry]")]
             self.assertEqual(len(warnings), 1)
@@ -463,6 +474,10 @@ _SNAPSHOT_KEYS = {
     "project_dir", "project_slug", "state_dir", "debug",
     "debug_confirm", "telemetry_dir", "run_id",
 }
+
+# `begin_run` adds `gates_by_spec` on top of the plain `settings_snapshot()`
+# shape when it writes `run.json`/the run-level `settings.json`.
+_RUN_SNAPSHOT_KEYS = _SNAPSHOT_KEYS | {"gates_by_spec"}
 
 
 class SettingsSnapshotTests(unittest.TestCase):
@@ -877,7 +892,10 @@ class RunJsonTests(unittest.TestCase):
             self.assertIsNone(data["ended_at"])
             self.assertIsNone(data["exit_code"])
             self.assertIsNone(data["duration_s"])
-            self.assertEqual(set(data["settings"]), _SNAPSHOT_KEYS)
+            self.assertEqual(set(data["settings"]), _RUN_SNAPSHOT_KEYS)
+            self.assertEqual(data["settings"]["gates"], ["pytest"])
+            self.assertEqual(data["settings"]["gates_by_spec"],
+                             {"S-1": ["pytest"], "S-2": ["pytest"]})
 
             blob = json.dumps(data)
             self.assertNotIn("sekrit-tok", blob)
@@ -905,6 +923,168 @@ class RunJsonTests(unittest.TestCase):
             self.assertEqual(data["exit_code"], 0)
             self.assertIsInstance(data["duration_s"], float)
             self.assertGreaterEqual(data["duration_s"], 0.0)
+
+
+class GatesBySpecTests(unittest.TestCase):
+    """Spec S-021: `run.json`'s settings snapshot records, per planned spec,
+    the gate list that spec will actually run -- its own `verify:` override
+    where it has one, the run-wide default otherwise -- alongside the
+    run-wide default itself under the unchanged `gates` key."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str, verify: list[str] | None) -> Spec:
+        path = tmp / f"{spec_id}.md"
+        path.write_text(f"## Goal\n\n{spec_id}.\n", encoding="utf-8")
+        return Spec(id=spec_id, title="Do a thing", verify=verify, body="",
+                   path=path, content_hash="hash-" + spec_id)
+
+    def _run_settings(self, run_id, telemetry_dir, project_dir) -> dict:
+        slug = telemetry.project_slug(project_dir)
+        run_json_path = telemetry_dir / slug / "_runs" / run_id / "run.json"
+        return json.loads(run_json_path.read_text(encoding="utf-8"))["settings"]
+
+    def test_overriding_and_non_overriding_specs_get_their_own_gates(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [
+                self._spec(tmp, "S-1", verify=None),
+                self._spec(tmp, "S-2", verify=["mvn -B verify"]),
+                self._spec(tmp, "S-3", verify=["pytest", "ruff check"]),
+            ]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python")
+            snap = self._run_settings(run_id, telemetry_dir, project_dir)
+
+            self.assertEqual(snap["gates"], ["pytest"])
+            self.assertEqual(snap["gates_by_spec"], {
+                "S-1": ["pytest"],
+                "S-2": ["mvn -B verify"],
+                "S-3": ["pytest", "ruff check"],
+            })
+
+    def test_run_with_no_overrides_records_the_default_for_every_spec(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [
+                self._spec(tmp, "S-1", verify=None),
+                self._spec(tmp, "S-2", verify=None),
+            ]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python")
+            snap = self._run_settings(run_id, telemetry_dir, project_dir)
+
+            self.assertEqual(snap["gates_by_spec"],
+                             {"S-1": ["pytest"], "S-2": ["pytest"]})
+
+    def test_no_planned_specs_records_an_empty_mapping(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+
+            run_id = telemetry.begin_run(settings, [], gates=["pytest"],
+                                         stack="python")
+            snap = self._run_settings(run_id, telemetry_dir, project_dir)
+
+            self.assertEqual(snap["gates_by_spec"], {})
+            self.assertEqual(snap["gates"], ["pytest"])
+
+
+class RunLevelSettingsAndStartEventTests(unittest.TestCase):
+    """Spec S-020: `begin_run` writes `_runs/<run_id>/settings.json` (the same
+    snapshot `run.json` embeds) and emits a `run_start` event into the
+    run-level `events.jsonl`, while invocations that never call `begin_run`
+    (dry run, `--list`) write neither file."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str = "S-1", title: str = "Do a thing") -> Spec:
+        path = tmp / f"{spec_id}.md"
+        path.write_text(f"## Goal\n\n{spec_id}.\n", encoding="utf-8")
+        return Spec(id=spec_id, title=title, verify=None, body="", path=path,
+                   content_hash="hash-" + spec_id)
+
+    def test_settings_json_matches_the_snapshot_embedded_in_run_json(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [self._spec(tmp, "S-1"), self._spec(tmp, "S-2")]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python")
+            slug = telemetry.project_slug(project_dir)
+            run_dir = telemetry_dir / slug / "_runs" / run_id
+
+            run_json = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+            settings_json = json.loads((run_dir / "settings.json").read_text(encoding="utf-8"))
+
+            self.assertEqual(set(settings_json), _RUN_SNAPSHOT_KEYS)
+            self.assertEqual(settings_json, run_json["settings"])
+
+    def test_begin_run_emits_a_run_start_event_into_the_run_scoped_file(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [self._spec(tmp, "S-1"), self._spec(tmp, "S-2")]
+            argv = ["harness", "--telegram-token", "sekrit-tok", "--specs",
+                   str(settings.specs)]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python", argv=argv)
+            slug = telemetry.project_slug(project_dir)
+
+            events_path = telemetry_dir / slug / "_runs" / run_id / "events.jsonl"
+            events = [json.loads(line) for line in
+                     events_path.read_text(encoding="utf-8").splitlines()]
+            run_start_events = [e for e in events if e["event_type"] == "run_start"]
+
+            self.assertEqual(len(run_start_events), 1)
+            event = run_start_events[0]
+            self.assertEqual(event["run_id"], run_id)
+            self.assertIsNone(event["spec_id"])
+            self.assertEqual(event["planned_spec_ids"], ["S-1", "S-2"])
+            self.assertEqual(event["specs_path"], str(settings.specs))
+            self.assertNotIn("sekrit-tok", json.dumps(event))
+            self.assertIn("<redacted>", event["argv"])
+
+            for spec in specs:
+                spec_events_path = telemetry_dir / slug / spec.id / run_id / "events.jsonl"
+                self.assertFalse(spec_events_path.exists())
+
+    def test_no_begin_run_call_writes_neither_settings_json_nor_events_jsonl(self):
+        """Stands in for a dry run / `--list` invocation, which never calls
+        `begin_run` -- telemetry must stay fully inactive."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            telemetry_dir = Path(d) / "telemetry"
+            with patch.dict("os.environ", {"HARNESS_TELEMETRY_DIR": str(telemetry_dir)},
+                            clear=True):
+                telemetry.emit("agent_call", foo="bar")
+
+            self.assertFalse(telemetry_dir.exists())
 
 
 class RunGuardCrashTests(unittest.TestCase):

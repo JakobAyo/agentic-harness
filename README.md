@@ -162,6 +162,14 @@ judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
 fall back to gates-only passing, or skip it for a single spec by marking that
 spec `type: chore`.
 
+A spec also aborts early, before `--max-attempts` is reached, if the coder
+visibly **stalls**: 3 consecutive attempts that each changed zero files and
+repeated (near-)identically the previous attempt's failure report. This is
+reported distinctly (`STALL`, not the generic "exhausted every attempt") so a
+human scanning run output can tell a stuck coder — retrying the same failing
+diff for no gain — from one that kept trying different things and simply ran
+out of attempts.
+
 Between the gates and the acceptance review sits the **structure gate**: when a
 spec declares a `## Files` plan, the harness deterministically diffs that plan's
 `ADD`/`MODIFY`/`DELETE`/`RENAME` tags against the coder's actual changeset and,
@@ -170,6 +178,28 @@ followed it — editing the tagged files in place rather than creating a duplica
 or silently restructuring. A FAIL feeds back like any other failure. It is on by
 default; disable it with `--no-structure-gate` / `HARNESS_STRUCTURE_GATE=0`, and
 it is a no-op for specs without a `## Files` section (and for `type: chore`).
+
+### Baseline gates
+
+Before a spec's very first attempt, if the project's git tree is clean, the
+harness runs that spec's gates once, unattended, to measure which of them are
+already failing — a **baseline**. From then on, only a gate that was green at
+baseline and later fails counts against an attempt; a gate that was already
+red before the coder touched anything never does, even though it still runs
+every attempt (so a coder that happens to fix it gets credit, and a genuine
+regression on top of it is still caught). This is what stops a spec from
+burning every attempt on a broken ESLint invocation or a pre-existing test
+failure that has nothing to do with the spec.
+
+The baseline is taken once per spec, before its first attempt — never shared
+across specs, never re-measured between a spec's own attempts. Pre-existing
+failures are printed to you the moment the baseline is taken, and any failure
+report the coder receives lists them separately, marked as already broken and
+not its job to fix, so it doesn't try to fix or weaken them. When the tree is
+dirty at spec start, no baseline is taken — you're told why, and every gate
+failure counts exactly as it always has. It's on by default; disable it with
+`--no-baseline-gates` / `HARNESS_BASELINE_GATES=0` to restore that exact
+today's-behaviour gating.
 
 ### One attempt, step by step
 
@@ -430,6 +460,7 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
 | `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. A spec's frontmatter `review_panel` overrides this (and the CLI flag) for that spec only — size it to the spec's complexity/risk, and prefer an odd number to avoid ties. |
 | `HARNESS_STRUCTURE_GATE` | `--no-structure-gate` | `1` (on) | Enforce the spec's `## Files` plan after gates pass (diff + agent adjudication). Set `0` to skip. No-op for specs without a `## Files` section. |
+| `HARNESS_BASELINE_GATES` | `--no-baseline-gates` | `1` (on) | Before a spec's first attempt, on a clean tree, run its gates once to measure pre-existing failures so they never count against this spec. See [Baseline gates](#baseline-gates). Set `0` to restore today's gating exactly. |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per spec before the run halts. |
 | `HARNESS_MAX_FAILURE_CHARS` | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `HARNESS_AGENT_TIMEOUT` | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call; a wedged agent is killed. |
@@ -468,6 +499,7 @@ are flag-only (no env var).
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
 | `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. A spec's frontmatter `review_panel` overrides this for that spec only — prefer an odd number to avoid ties. |
 | `--no-structure-gate` | (gate on) | Disable the `## Files` structure gate. No-op for specs without a `## Files` section. |
+| `--no-baseline-gates` | (baseline on) | Disable the pre-attempt baseline gate run (`HARNESS_BASELINE_GATES=0`). See [Baseline gates](#baseline-gates). |
 | `--max-attempts` | `5` | Retries per spec before halting. |
 | `--max-failure-chars` | `8000` | Chars of failing output fed back to the model on retry. |
 | `--agent-timeout` | `1800` | Hard cap (seconds) per Claude agent call. |
@@ -606,7 +638,9 @@ one root is shared across every project the harness is run on.
         events.jsonl                 -- events emitted outside any spec
                                          (preflight, run-level errors, ...)
         run.json                     -- run-level summary: argv, cwd, planned
-                                         spec ids, settings snapshot, exit code
+                                         spec ids, settings snapshot (incl.
+                                         gates_by_spec: each planned spec's
+                                         actual gate list), exit code
         crash.json                   -- present only if the run crashed
   index.jsonl                        -- one line per finalised spec bundle,
                                          across every project
