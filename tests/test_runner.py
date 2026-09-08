@@ -671,6 +671,33 @@ class CommitOutcomeTests(unittest.TestCase):
             reporter.commit_uncommitted.assert_called()
             reporter.committed.assert_not_called()
 
+    def test_attempts_log_records_distinct_ascending_per_attempt_times(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=2)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = self._spec(state_dir)
+
+            fake_times = iter(f"T{i:03d}" for i in range(100))
+            with patch.object(runner, "invoke_agent",
+                              side_effect=self._dirtying_invoke_agent), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None), \
+                 patch.object(runner, "_now", side_effect=lambda: next(fake_times)):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            rec = state.record(spec.id)
+            times = [entry["time"] for entry in rec["attempts_log"]]
+            self.assertEqual(len(times), 2)
+            self.assertEqual(len(set(times)), len(times))
+            self.assertEqual(times, sorted(times))
+
     def test_no_commit_on_a_clean_tree_is_distinct_and_still_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp) / "project"

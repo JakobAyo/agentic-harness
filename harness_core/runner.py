@@ -202,6 +202,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         for attempt in range(1, settings.max_attempts + 1):
             telemetry.set_attempt(attempt)
             reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
+            attempt_ts = _now()
             attempt_t0 = time.monotonic()
             claude_log = log_base / f"attempt-{attempt}.claude.log"
 
@@ -335,7 +336,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                     )
 
             rec["attempts_log"].append({
-                "attempt": attempt, "time": run_ts, "ok": verify_ok,
+                "attempt": attempt, "time": attempt_ts, "ok": verify_ok,
                 "failed_cmds": failed_cmds, "structure_ok": structure_ok,
                 "review_ok": review_ok, "claude_log": str(claude_log),
             })
