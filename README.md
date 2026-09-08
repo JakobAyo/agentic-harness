@@ -162,6 +162,14 @@ judges, it never edits. Disable it with `--no-review` / `HARNESS_REVIEW=0` to
 fall back to gates-only passing, or skip it for a single spec by marking that
 spec `type: chore`.
 
+A spec also aborts early, before `--max-attempts` is reached, if the coder
+visibly **stalls**: 3 consecutive attempts that each changed zero files and
+repeated (near-)identically the previous attempt's failure report. This is
+reported distinctly (`STALL`, not the generic "exhausted every attempt") so a
+human scanning run output can tell a stuck coder — retrying the same failing
+diff for no gain — from one that kept trying different things and simply ran
+out of attempts.
+
 Between the gates and the acceptance review sits the **structure gate**: when a
 spec declares a `## Files` plan, the harness deterministically diffs that plan's
 `ADD`/`MODIFY`/`DELETE`/`RENAME` tags against the coder's actual changeset and,
@@ -630,7 +638,9 @@ one root is shared across every project the harness is run on.
         events.jsonl                 -- events emitted outside any spec
                                          (preflight, run-level errors, ...)
         run.json                     -- run-level summary: argv, cwd, planned
-                                         spec ids, settings snapshot, exit code
+                                         spec ids, settings snapshot (incl.
+                                         gates_by_spec: each planned spec's
+                                         actual gate list), exit code
         crash.json                   -- present only if the run crashed
   index.jsonl                        -- one line per finalised spec bundle,
                                          across every project

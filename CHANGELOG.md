@@ -7,6 +7,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- S-013: Clear the pre-existing ruff failures so the lint gate starts green
+- S-014: Make the git-committer agent commit instead of asking questions
+- S-015: Never mark a spec passed when its work was not committed
+- S-016: Abort a stalled spec instead of burning every remaining attempt
+- S-017: Give every failing gate a share of the coder's failure-report budget
+- S-018: Stop failing a spec for gates that were already red before it ran
+- S-019: Record per-attempt timestamps and drop log paths that were never written
+- S-020: Make the run-level telemetry bundle match its documented layout
+- S-021: Record in run.json the gates each planned spec will actually run
 - S-004: Add the telemetry sink module and a central cross-project data directory
 - S-005: Parse driver usage data and emit an agent_call telemetry event per agent invocation
 - S-006: Attribute telemetry to the running spec and emit gate_run and spec_outcome events
