@@ -475,6 +475,10 @@ _SNAPSHOT_KEYS = {
     "debug_confirm", "telemetry_dir", "run_id",
 }
 
+# `begin_run` adds `gates_by_spec` on top of the plain `settings_snapshot()`
+# shape when it writes `run.json`/the run-level `settings.json`.
+_RUN_SNAPSHOT_KEYS = _SNAPSHOT_KEYS | {"gates_by_spec"}
+
 
 class SettingsSnapshotTests(unittest.TestCase):
     def setUp(self):
@@ -888,7 +892,10 @@ class RunJsonTests(unittest.TestCase):
             self.assertIsNone(data["ended_at"])
             self.assertIsNone(data["exit_code"])
             self.assertIsNone(data["duration_s"])
-            self.assertEqual(set(data["settings"]), _SNAPSHOT_KEYS)
+            self.assertEqual(set(data["settings"]), _RUN_SNAPSHOT_KEYS)
+            self.assertEqual(data["settings"]["gates"], ["pytest"])
+            self.assertEqual(data["settings"]["gates_by_spec"],
+                             {"S-1": ["pytest"], "S-2": ["pytest"]})
 
             blob = json.dumps(data)
             self.assertNotIn("sekrit-tok", blob)
@@ -916,6 +923,86 @@ class RunJsonTests(unittest.TestCase):
             self.assertEqual(data["exit_code"], 0)
             self.assertIsInstance(data["duration_s"], float)
             self.assertGreaterEqual(data["duration_s"], 0.0)
+
+
+class GatesBySpecTests(unittest.TestCase):
+    """Spec S-021: `run.json`'s settings snapshot records, per planned spec,
+    the gate list that spec will actually run -- its own `verify:` override
+    where it has one, the run-wide default otherwise -- alongside the
+    run-wide default itself under the unchanged `gates` key."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _spec(self, tmp: Path, spec_id: str, verify: list[str] | None) -> Spec:
+        path = tmp / f"{spec_id}.md"
+        path.write_text(f"## Goal\n\n{spec_id}.\n", encoding="utf-8")
+        return Spec(id=spec_id, title="Do a thing", verify=verify, body="",
+                   path=path, content_hash="hash-" + spec_id)
+
+    def _run_settings(self, run_id, telemetry_dir, project_dir) -> dict:
+        slug = telemetry.project_slug(project_dir)
+        run_json_path = telemetry_dir / slug / "_runs" / run_id / "run.json"
+        return json.loads(run_json_path.read_text(encoding="utf-8"))["settings"]
+
+    def test_overriding_and_non_overriding_specs_get_their_own_gates(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [
+                self._spec(tmp, "S-1", verify=None),
+                self._spec(tmp, "S-2", verify=["mvn -B verify"]),
+                self._spec(tmp, "S-3", verify=["pytest", "ruff check"]),
+            ]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python")
+            snap = self._run_settings(run_id, telemetry_dir, project_dir)
+
+            self.assertEqual(snap["gates"], ["pytest"])
+            self.assertEqual(snap["gates_by_spec"], {
+                "S-1": ["pytest"],
+                "S-2": ["mvn -B verify"],
+                "S-3": ["pytest", "ruff check"],
+            })
+
+    def test_run_with_no_overrides_records_the_default_for_every_spec(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+            specs = [
+                self._spec(tmp, "S-1", verify=None),
+                self._spec(tmp, "S-2", verify=None),
+            ]
+
+            run_id = telemetry.begin_run(settings, specs, gates=["pytest"],
+                                         stack="python")
+            snap = self._run_settings(run_id, telemetry_dir, project_dir)
+
+            self.assertEqual(snap["gates_by_spec"],
+                             {"S-1": ["pytest"], "S-2": ["pytest"]})
+
+    def test_no_planned_specs_records_an_empty_mapping(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            telemetry_dir = tmp / "telemetry"
+            project_dir = tmp / "project"
+            settings = _settings(project_dir, telemetry_dir)
+
+            run_id = telemetry.begin_run(settings, [], gates=["pytest"],
+                                         stack="python")
+            snap = self._run_settings(run_id, telemetry_dir, project_dir)
+
+            self.assertEqual(snap["gates_by_spec"], {})
+            self.assertEqual(snap["gates"], ["pytest"])
 
 
 class RunLevelSettingsAndStartEventTests(unittest.TestCase):
@@ -951,7 +1038,7 @@ class RunLevelSettingsAndStartEventTests(unittest.TestCase):
             run_json = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
             settings_json = json.loads((run_dir / "settings.json").read_text(encoding="utf-8"))
 
-            self.assertEqual(set(settings_json), _SNAPSHOT_KEYS)
+            self.assertEqual(set(settings_json), _RUN_SNAPSHOT_KEYS)
             self.assertEqual(settings_json, run_json["settings"])
 
     def test_begin_run_emits_a_run_start_event_into_the_run_scoped_file(self):
