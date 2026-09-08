@@ -118,7 +118,16 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
     """
     before = _head(project_dir)
     prompt = (
-        f'"commit the current changes ({message}). '
+        f"Commit the current changes ({message}). "
+        "You are running unattended: nobody is available to answer a question, "
+        "confirm a choice, or pick between alternatives. Do not ask a question, "
+        "request confirmation, or propose options -- make the commit. "
+        "If the project mandates a message convention (for example a ticket or "
+        "issue prefix), derive it yourself from the project's own agent-instruction "
+        "files and recent `git log` subjects; do not ask for it. If a convention "
+        "needs information you genuinely cannot obtain, still commit -- use the "
+        "closest compliant message you can construct and explain the substitution "
+        "in your final message, rather than leaving the work uncommitted.\n\n"
         f"Append this trailer verbatim to the commit message, as its own "
         f"paragraph after a blank line: Spec: {spec_id}"
     )

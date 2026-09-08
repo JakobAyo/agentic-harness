@@ -36,4 +36,4 @@ The implementation is split by responsibility:
   cli          -- argument parsing + wiring (entrypoint: main)
 """
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"

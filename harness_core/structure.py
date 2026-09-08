@@ -305,7 +305,7 @@ def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
 def _emit_verdict_event(*, agent_invoked: bool, passed: bool,
                         raw_verdict: bool | None, agent_ok: bool | None,
                         debug_confirmed: bool, feedback: str | None,
-                        log_path: Path) -> None:
+                        log_path: Path | None) -> None:
     """Emit the one `verdict` event for the structure gate. Never raises --
     a failure here must never change what `review_structure` returns."""
     try:
@@ -321,7 +321,7 @@ def _emit_verdict_event(*, agent_invoked: bool, passed: bool,
             agent_invoked=agent_invoked,
             debug_confirmed=debug_confirmed,
             feedback_chars=len(feedback or ""),
-            log_path=str(log_path.resolve()),
+            log_path=str(log_path.resolve()) if log_path is not None else None,
         )
     except Exception:
         pass
@@ -362,7 +362,7 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
     if report.clean:
         _emit_verdict_event(agent_invoked=False, passed=True, raw_verdict=True,
                             agent_ok=None, debug_confirmed=False, feedback=None,
-                            log_path=log_path)
+                            log_path=None)
         return True, None, True  # deterministic pass -- no agent needed
 
     ok, result_text = invoke_agent(

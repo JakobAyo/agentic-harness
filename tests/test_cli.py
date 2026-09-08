@@ -69,5 +69,35 @@ class RunSpecsCrashWiringTests(unittest.TestCase):
             self.assertIsNotNone(run_json["ended_at"])
 
 
+class BaselineGatesFlagTests(unittest.TestCase):
+    """Spec S-018: `--no-baseline-gates` / `HARNESS_BASELINE_GATES` flow
+    through to `Settings.baseline_gates_enabled`, on by default."""
+
+    def _settings(self, argv_extra: list[str] | None = None, env: dict | None = None):
+        with patch.dict("os.environ", env or {}, clear=True):
+            defaults = cli.env_defaults()
+            args = cli.build_parser(defaults).parse_args(
+                ["--specs", "/tmp/specs", "--project-dir", "/tmp/project"]
+                + (argv_extra or []))
+            return cli.settings_from_args(args)
+
+    def test_defaults_to_enabled(self):
+        settings = self._settings()
+        self.assertTrue(settings.baseline_gates_enabled)
+
+    def test_no_baseline_gates_flag_disables_it(self):
+        settings = self._settings(["--no-baseline-gates"])
+        self.assertFalse(settings.baseline_gates_enabled)
+
+    def test_env_var_off_disables_it(self):
+        settings = self._settings(env={"HARNESS_BASELINE_GATES": "0"})
+        self.assertFalse(settings.baseline_gates_enabled)
+
+    def test_cli_flag_overrides_env_var(self):
+        settings = self._settings(["--no-baseline-gates"],
+                                  env={"HARNESS_BASELINE_GATES": "1"})
+        self.assertFalse(settings.baseline_gates_enabled)
+
+
 if __name__ == "__main__":
     unittest.main()

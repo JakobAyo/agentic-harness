@@ -6,6 +6,63 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-09-08
+
+### Added
+- **Baseline gates** (`HARNESS_BASELINE_GATES` / `--no-baseline-gates`, on by
+  default). Before a spec's very first attempt, on a clean git tree, the
+  harness runs that spec's gates once unattended to measure which of them are
+  already failing. From then on only a gate that was green at baseline and
+  later fails counts against an attempt; one that was already red never does,
+  though it still runs every attempt — so a coder that happens to fix it gets
+  credit, and a real regression on top of it is still caught. This stops a
+  spec burning every attempt on a broken lint invocation or a pre-existing
+  test failure that has nothing to do with it. Pre-existing failures are
+  printed when the baseline is taken, recorded in telemetry separately from an
+  attempt's own gate runs, and listed separately in the coder's failure report
+  marked as already broken and not its job to fix. The baseline is taken once
+  per spec — never shared across specs, never re-measured between a spec's own
+  attempts — and is skipped with a warning when the tree is dirty at spec
+  start, in which case every gate failure counts as before.
+- **Stall abort.** A spec now aborts early, before `--max-attempts` is
+  reached, when the coder visibly stalls: three consecutive attempts that each
+  changed zero files and repeated the previous attempt's failure report
+  (near-)identically. It is reported distinctly as `STALL` rather than the
+  generic "exhausted every attempt", so run output tells a stuck coder apart
+  from one that kept trying different things and simply ran out of attempts.
+- **A `run_start` event and `settings.json` at run level.** The run-level
+  telemetry bundle now matches its documented layout: `begin_run` writes the
+  settings snapshot as its own file alongside `run.json`, and emits a
+  `run_start` event carrying the planned spec ids, redacted argv, cwd, and
+  specs path.
+- **`gates_by_spec` in the `run.json` settings snapshot** — each planned
+  spec's `verify:` override, or the run-wide default gates when it has none,
+  so a bundle records the gates each spec actually ran.
+
+### Changed
+- **The failure-report budget is now split per gate.** The coder's
+  failure-history budget was previously spent by tailing the whole joined
+  report, letting one huge gate's output starve a small gate out of view;
+  each failing gate section now gets its own share.
+- **The committer agent commits instead of asking.** Running unattended, it
+  cannot wait for human feedback, so its prompt now instructs it to commit
+  autonomously following project conventions and to explain any substitutions
+  in its final message.
+
+### Fixed
+- **A spec is never marked passed when its work was not committed.** If the
+  commit step leaves the working tree dirty — no commit made but changes
+  present — the attempt now fails instead of passing silently, which
+  previously let the next spec's coder run on top of uncommitted work or lost
+  that work to a later `git clean`.
+- **Per-attempt timestamps.** Attempt log entries all shared one run-start
+  timestamp instead of each recording its own time.
+- **Log paths that were never written** are no longer reported: the structure
+  verdict event logged a `log_path` even when the deterministic clean pass
+  wrote no log.
+- Renamed ambiguous variable names in `test_reporter.py`, clearing the
+  pre-existing ruff failures so the lint gate starts green.
+
 ## [0.8.0] - 2026-09-08
 
 ### Added
@@ -329,6 +386,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.9.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.9.0
 [0.8.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.7.0
 [0.6.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.6.0

@@ -6,14 +6,14 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .agent import build_prompt, invoke_agent
+from .agent import GATE_SECTION_SEPARATOR, build_prompt, invoke_agent
 from .commands import run_command
 from .config import Settings
 from .docs import update_changelog, update_readme_best_effort
 from .environment import resolve_profile
 from .git import (
     current_branch, git_commit, is_git_repo, merge_branch, switch_branch,
-    tree_fingerprint, working_tree_diff,
+    tree_fingerprint, working_tree_clean, working_tree_diff,
 )
 from .reporter import Reporter
 from .review import review_acceptance
@@ -35,16 +35,24 @@ def resolve_gates(settings: Settings) -> list[str]:
     return profile.gates(settings.project_dir, settings.package_manager, settings.min_coverage)
 
 
-def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attempt: int,
-              gate_timeout: int, reporter: Reporter) -> tuple[bool, str | None, list[str]]:
+def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path,
+              attempt: int | str, gate_timeout: int,
+              reporter: Reporter, *, baseline: bool = False) -> tuple[bool, str | None, list[str]]:
     """Run every gate (no early exit), aggregating all failures into one report.
+
+    `attempt` names this run in log filenames: an int produces the normal
+    "attempt-N.verify-idx.log", a str is used verbatim as the label (the
+    baseline pass -- see S-018 -- uses "baseline"). `baseline` tags the
+    emitted `gate_run` telemetry event so a pre-attempt baseline measurement
+    stays distinguishable in the log from a normal attempt's gate run.
 
     Returns (all_passed, failure_report, failed_cmds).
     """
+    label = attempt if isinstance(attempt, str) else f"attempt-{attempt}"
     failed_cmds: list[str] = []
     sections: list[str] = []
     for idx, cmd in enumerate(verify_cmds):
-        vlog = log_base / f"attempt-{attempt}.verify-{idx}.log"
+        vlog = log_base / f"{label}.verify-{idx}.log"
         t0 = time.monotonic()
         code, output = run_command(cmd, project_dir, vlog, gate_timeout)
         elapsed = time.monotonic() - t0
@@ -53,7 +61,7 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
             telemetry.emit(
                 "gate_run", cmd=cmd, index=idx, exit_code=code,
                 passed=code == 0, duration_s=elapsed, output_chars=len(output),
-                log_path=str(vlog.resolve()),
+                log_path=str(vlog.resolve()), baseline=baseline,
             )
         except Exception:
             pass
@@ -63,7 +71,7 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
 
     if not sections:
         return True, None, []
-    return False, "\n\n---\n\n".join(sections), failed_cmds
+    return False, GATE_SECTION_SEPARATOR.join(sections), failed_cmds
 
 
 _DIFF_CAP_BYTES = 5_000_000
@@ -100,12 +108,30 @@ def _files_changed(before: dict[str, str], after: dict[str, str]) -> int:
     return sum(1 for k in keys if before.get(k) != after.get(k))
 
 
+# A spec is "stalled" once this many consecutive attempts each changed zero
+# files and repeated the previous attempt's failure report at or above
+# STALL_SIMILARITY_THRESHOLD -- see S-016. Calibrated from a real stuck run:
+# attempts there measured similarity 0.904, 1.0, 0.9999, 0.9999 with
+# files_changed_by_coder == 0 throughout (~$3.80 and 18 minutes of retries
+# with byte-identical diffs), while a genuine change of failure in the same
+# run measured 0.009 -- comfortably below the threshold.
+STALL_THRESHOLD_ATTEMPTS = 3
+STALL_SIMILARITY_THRESHOLD = 0.95
+
+
 def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
                        commit: str | None, spec_t0: float,
                        failed_cmds: list[str], structure_ok: bool | None,
-                       review_ok: bool | None, log_base: Path) -> None:
+                       review_ok: bool | None, log_base: Path,
+                       stalled: bool = False) -> None:
     """Emit the one `spec_outcome` event for a spec run. Never raises -- a
-    failure here must never change what `process_spec` returns or stores."""
+    failure here must never change what `process_spec` returns or stores.
+
+    `stalled` distinguishes a spec aborted early because the coder stopped
+    making progress (see STALL_THRESHOLD_ATTEMPTS) from one that simply ran
+    out of attempts -- both are `status="failed"`, but only the former sets
+    this.
+    """
     try:
         branch = None
         if is_git_repo(settings.project_dir):
@@ -122,6 +148,7 @@ def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
             structure_ok=structure_ok,
             review_ok=review_ok,
             log_dir=str(log_base.resolve()),
+            stalled=stalled,
         )
     except Exception:
         pass
@@ -150,9 +177,32 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         review_ok: bool | None = None
         prev_normalized_report: str | None = None
         prev_report_hash: str | None = None
+        stall_streak = 0
+
+        # Baseline (S-018): before the coder ever touches the tree, measure
+        # which of this spec's gates are already red so a pre-existing
+        # failure (broken on the clean tree, not something the coder caused)
+        # never counts against an attempt. Only meaningful on a clean tree --
+        # a dirty one could already carry the coder's (or a prior run's)
+        # changes, which would make "baseline" a lie -- and only once per
+        # spec, never re-measured between its own attempts.
+        baseline_failed_cmds: set[str] = set()
+        if settings.baseline_gates_enabled:
+            if is_git_repo(settings.project_dir) and working_tree_clean(settings.project_dir):
+                reporter.baseline_start()
+                _, _, baseline_failed = _run_gates(
+                    verify_cmds, settings.project_dir, log_base, "baseline",
+                    settings.gate_timeout, reporter, baseline=True,
+                )
+                baseline_failed_cmds = set(baseline_failed)
+                reporter.baseline_result(baseline_failed)
+            elif is_git_repo(settings.project_dir):
+                reporter.baseline_skipped("working tree has uncommitted changes")
+
         for attempt in range(1, settings.max_attempts + 1):
             telemetry.set_attempt(attempt)
             reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
+            attempt_ts = _now()
             attempt_t0 = time.monotonic()
             claude_log = log_base / f"attempt-{attempt}.claude.log"
 
@@ -196,6 +246,33 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 verify_cmds, settings.project_dir, log_base, attempt,
                 settings.gate_timeout, reporter,
             )
+            # Subtract the baseline: a gate that was already red before this
+            # spec ran doesn't count against this attempt (S-018). The human
+            # still sees every gate's raw result above (reporter.verify_result
+            # in _run_gates ran unfiltered); only the pass/fail decision and
+            # what the coder is told changes.
+            if failure_report is not None and baseline_failed_cmds:
+                report_by_cmd = dict(
+                    zip(failed_cmds, failure_report.split(GATE_SECTION_SEPARATOR)))
+                effective_failed_cmds = [c for c in failed_cmds
+                                        if c not in baseline_failed_cmds]
+                preexisting_failing = [c for c in failed_cmds
+                                       if c in baseline_failed_cmds]
+                verify_ok = not effective_failed_cmds
+                failed_cmds = effective_failed_cmds
+                if verify_ok:
+                    failure_report = None
+                else:
+                    failure_report = GATE_SECTION_SEPARATOR.join(
+                        report_by_cmd[c] for c in effective_failed_cmds)
+                    if preexisting_failing:
+                        failure_report += (
+                            "\n\n---\n\nThe following gate(s) were already failing "
+                            "before this spec started (measured at baseline, on the "
+                            "clean tree) and are NOT this spec's job to fix -- do not "
+                            "try to fix them or weaken them to make them pass:\n"
+                            + "\n".join(f"- {c}" for c in preexisting_failing)
+                        )
             gates_ok = verify_ok
 
             # Structure gate: once the command gates are green, check the coder
@@ -259,7 +336,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                     )
 
             rec["attempts_log"].append({
-                "attempt": attempt, "time": run_ts, "ok": verify_ok,
+                "attempt": attempt, "time": attempt_ts, "ok": verify_ok,
                 "failed_cmds": failed_cmds, "structure_ok": structure_ok,
                 "review_ok": review_ok, "claude_log": str(claude_log),
             })
@@ -290,9 +367,22 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 pass
             prev_normalized_report, prev_report_hash = normalized_report, report_hash
 
+            # No-progress streak: an attempt only extends it when the coder
+            # touched no files AND the failure repeated (near-)identically --
+            # anything else (a file changed, or a materially different
+            # failure) resets it, so a later stall still needs the full
+            # STALL_THRESHOLD_ATTEMPTS run to trigger.
+            stalled_this_attempt = (
+                files_changed_by_coder == 0
+                and similarity_to_prev is not None
+                and similarity_to_prev >= STALL_SIMILARITY_THRESHOLD
+            )
+            stall_streak = stall_streak + 1 if stalled_this_attempt else 0
+
             if verify_ok:
                 commit = None
                 if is_git_repo(settings.project_dir):
+                    commit_log = log_base / f"attempt-{attempt}.commit.log"
                     commit = git_commit(
                         settings.project_dir,
                         f"{spec.id} {spec.title}",
@@ -300,29 +390,59 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                         settings.coding_model,
                         settings.claude_bin,
                         settings.driver,
-                        log_base / f"attempt-{attempt}.commit.log",
+                        commit_log,
                         settings.agent_timeout,
                         settings.debug,
                         settings.terminal,
                     )
-                    reporter.committed(commit)
+                    if commit is not None:
+                        reporter.committed(commit)
+                    elif working_tree_clean(settings.project_dir):
+                        reporter.committed(None)
+                    else:
+                        # The coder's (or gates'/reviewer's) changes are real
+                        # and still sitting in the working tree -- HEAD just
+                        # never moved. Treating this as a pass would let the
+                        # next spec's coder run on top of uncommitted work, or
+                        # lose it to a later `git clean`. Fail the attempt
+                        # instead, exactly like a gate or review failure.
+                        reporter.commit_uncommitted(commit_log)
+                        verify_ok = False
+                        failure_report = (
+                            "The commit step did not create a commit, and the "
+                            "working tree still has uncommitted changes -- this "
+                            "spec's work was never committed. Commit it now. "
+                            f"See the commit step's log: {commit_log}"
+                        )
                 else:
                     reporter.commit_skipped()
-                rec.update(status="passed", attempts=attempt, commit=commit,
-                           updated_at=_now())
-                state.save()
-                reporter.spec_passed(spec, attempt)
-                _emit_spec_outcome(
-                    status="passed", attempt=attempt, settings=settings,
-                    commit=commit, spec_t0=spec_t0, failed_cmds=failed_cmds,
-                    structure_ok=structure_ok, review_ok=review_ok,
-                    log_base=log_base,
-                )
-                return "passed"
+
+                if verify_ok:
+                    rec.update(status="passed", attempts=attempt, commit=commit,
+                               updated_at=_now())
+                    state.save()
+                    reporter.spec_passed(spec, attempt)
+                    _emit_spec_outcome(
+                        status="passed", attempt=attempt, settings=settings,
+                        commit=commit, spec_t0=spec_t0, failed_cmds=failed_cmds,
+                        structure_ok=structure_ok, review_ok=review_ok,
+                        log_base=log_base,
+                    )
+                    return "passed"
 
             failure_history.append({"attempt": attempt, "report": failure_report})
             rec.update(status="failed", attempts=attempt, updated_at=_now())
             state.save()
+
+            if stall_streak >= STALL_THRESHOLD_ATTEMPTS:
+                reporter.spec_stalled(spec, attempt, stall_streak, log_base)
+                _emit_spec_outcome(
+                    status="failed", attempt=attempt, settings=settings,
+                    commit=None, spec_t0=spec_t0, failed_cmds=failed_cmds,
+                    structure_ok=structure_ok, review_ok=review_ok,
+                    log_base=log_base, stalled=True,
+                )
+                return "failed"
 
         reporter.spec_failed(spec, settings.max_attempts, log_base)
         _emit_spec_outcome(

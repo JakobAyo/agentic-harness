@@ -569,7 +569,7 @@ class StructureVerdictTelemetryTests(unittest.TestCase):
         self.assertTrue(event["raw_verdict"])
         self.assertFalse(event["debug_confirmed"])
         self.assertEqual(event["feedback_chars"], 0)
-        self.assertTrue(Path(event["log_path"]).is_absolute())
+        self.assertIsNone(event["log_path"])
 
     def test_no_tagged_files_emits_no_verdict_event(self):
         self._begin_run()
@@ -606,6 +606,7 @@ class StructureVerdictTelemetryTests(unittest.TestCase):
         self.assertTrue(event["passed"])
         self.assertTrue(event["raw_verdict"])
         self.assertTrue(event["agent_ok"])
+        self.assertEqual(event["log_path"], str(self.log_path.resolve()))
 
 
 if __name__ == "__main__":

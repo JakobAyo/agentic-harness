@@ -25,6 +25,9 @@ DEFAULT_MAX_ATTEMPTS = 5
 DEFAULT_REVIEW = True  # run the acceptance-criteria review agent after gates pass
 DEFAULT_REVIEW_PANEL = 1  # number of independent reviewers; 1 == today's single-reviewer behaviour
 DEFAULT_STRUCTURE_GATE = True  # enforce the spec's `## Files` plan after gates pass
+# measure which gates are already red on a clean tree before the coder's
+# first attempt, so a spec is judged only on gates it could actually break
+DEFAULT_BASELINE_GATES = True
 DEFAULT_PACKAGE_MANAGER = "auto"  # node-only knob; ignored by other stacks
 DEFAULT_STACK = "auto"            # auto-detect the stack profile from markers
 DEFAULT_MIN_COVERAGE = 0          # 0 == off; positive N adds a coverage-fail gate
@@ -149,6 +152,7 @@ def env_defaults() -> dict:
         # A panel smaller than 1 is nonsensical; clamp it to the single-reviewer floor.
         "review_panel": max(1, env_int("HARNESS_REVIEW_PANEL", DEFAULT_REVIEW_PANEL)),
         "structure_gate": env_bool("HARNESS_STRUCTURE_GATE", DEFAULT_STRUCTURE_GATE),
+        "baseline_gates": env_bool("HARNESS_BASELINE_GATES", DEFAULT_BASELINE_GATES),
         "max_attempts": env_int("HARNESS_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
         # These two knob pairs are each meaningful to only one driver --
         # permission modes to `claude`, tool allowlists to `pi` -- so their
@@ -213,6 +217,7 @@ class Settings:
     terminal: str
     debug_confirm: bool
     telemetry_dir: Path | None = None
+    baseline_gates_enabled: bool = True
 
     @property
     def state_path(self) -> Path:
