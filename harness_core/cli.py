@@ -57,6 +57,14 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                          "followed the spec's `## Files` plan (or set "
                          "HARNESS_STRUCTURE_GATE=0). Specs with no `## Files` "
                          "section are unaffected either way.")
+    ap.add_argument("--no-baseline-gates", dest="baseline_gates", action="store_false",
+                    default=defaults["baseline_gates"],
+                    help="Disable the pre-attempt baseline gate run that measures, "
+                         "once per spec on a clean tree, which gates are already "
+                         "failing before the coder's first attempt (or set "
+                         "HARNESS_BASELINE_GATES=0). A gate that failed at baseline "
+                         "never fails an attempt; a dirty tree at spec start already "
+                         "skips the baseline regardless of this flag.")
     ap.add_argument("--max-attempts", type=int, default=defaults["max_attempts"])
     ap.add_argument("--max-failure-chars", type=int, default=defaults["max_failure_chars"],
                     help="How much failing output to feed back to the model on retry "
@@ -169,6 +177,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         review_enabled=args.review,
         review_panel=args.review_panel,
         structure_gate_enabled=args.structure_gate,
+        baseline_gates_enabled=args.baseline_gates,
         max_attempts=args.max_attempts,
         driver=driver,
         claude_bin=bin,

@@ -291,6 +291,7 @@ class StructureGateTests(unittest.TestCase):
             debug=False,
             terminal="x-terminal-emulator",
             debug_confirm=False,
+            baseline_gates_enabled=False,
         )
 
     def _run(self, *, structure_ret=(True, None, True), structure_enabled=True,
@@ -367,6 +368,200 @@ def _init_repo(project_dir: Path) -> str:
     _run_git(project_dir, "add", "README.md")
     _run_git(project_dir, "commit", "-q", "-m", "initial commit")
     return current_branch(project_dir)
+
+
+class BaselineGateTests(unittest.TestCase):
+    """Spec S-018: a gate already red on the clean tree before the coder's
+    first attempt (the "baseline") must not fail an attempt, while a gate
+    that was green at baseline and later fails still does. The baseline is
+    only taken on a clean tree and only when `baseline_gates_enabled`.
+    """
+
+    def _make_settings(self, project_dir: Path, state_dir: Path,
+                       max_attempts: int = 1,
+                       baseline_gates_enabled: bool = True,
+                       telemetry_dir: Path | None = None) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            structure_gate_enabled=False,
+            max_attempts=max_attempts,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
+            debug_confirm=False,
+            telemetry_dir=telemetry_dir,
+            baseline_gates_enabled=baseline_gates_enabled,
+        )
+
+    def test_baseline_failing_gate_does_not_fail_the_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=1)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["broken-gate"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            # "broken-gate" is red on the clean tree at baseline AND stays red
+            # during the attempt (the coder never touches it) -- still, since
+            # it's the only failing gate and it was already failing at
+            # baseline, the attempt must pass.
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(1, "boom")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["broken-gate"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            reporter.baseline_start.assert_called_once()
+            reporter.baseline_result.assert_called_once_with(["broken-gate"])
+            reporter.baseline_skipped.assert_not_called()
+
+    def test_baseline_green_gate_that_later_fails_still_fails_the_attempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                if "baseline" in log_path.name:
+                    return (0, "fine at baseline")
+                return (1, "regressed")
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=1)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["gate"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command):
+                status = runner.process_spec(spec, ["gate"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            reporter.baseline_result.assert_called_once_with([])
+
+    def test_dirty_tree_at_spec_start_skips_the_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+            (project_dir / "dirty.txt").write_text("uncommitted", encoding="utf-8")
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=1)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["gate"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            # The only gate always fails; with no baseline taken, that failure
+            # counts against the attempt exactly like today.
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(1, "boom")):
+                status = runner.process_spec(spec, ["gate"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            reporter.baseline_start.assert_not_called()
+            reporter.baseline_result.assert_not_called()
+            reporter.baseline_skipped.assert_called_once()
+
+    def test_disabled_by_config_takes_no_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=1,
+                                           baseline_gates_enabled=False)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["broken-gate"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            # Same "always red" gate as the first test, but with the switch
+            # off: today's behaviour is restored exactly -- the failure
+            # counts, no baseline is measured at all.
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(1, "boom")):
+                status = runner.process_spec(spec, ["broken-gate"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            reporter.baseline_start.assert_not_called()
+            reporter.baseline_result.assert_not_called()
+            reporter.baseline_skipped.assert_not_called()
+
+    def test_all_gates_green_at_baseline_behaves_exactly_as_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=1)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["true"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["true"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            reporter.baseline_result.assert_called_once_with([])
+
+    def test_gate_run_events_tag_baseline_and_attempt_runs_distinctly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=1,
+                                           telemetry_dir=telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["gate"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", return_value=(1, "boom")):
+                runner.process_spec(spec, ["gate"], state, settings, reporter)
+
+            path = telemetry_dir / slug / spec.id / run_id / "events.jsonl"
+            events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            gate_events = [e for e in events if e["event_type"] == "gate_run"]
+            baseline_events = [e for e in gate_events if e["baseline"]]
+            attempt_events = [e for e in gate_events if not e["baseline"]]
+            self.assertEqual(len(baseline_events), 1)
+            self.assertEqual(len(attempt_events), 1)
+            self.assertIsNone(baseline_events[0]["attempt"])
+            self.assertEqual(attempt_events[0]["attempt"], 1)
 
 
 class CommitOutcomeTests(unittest.TestCase):
@@ -532,6 +727,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             debug=False,
             terminal="x-terminal-emulator",
             debug_confirm=False,
+            baseline_gates_enabled=False,
         )
 
     def _fake_invoke_agent(self, prompt, project_dir, model, *, access, bin,
@@ -979,6 +1175,7 @@ class DebugModeSettingsFlowThroughTests(unittest.TestCase):
             debug=debug,
             terminal=terminal,
             debug_confirm=debug_confirm,
+            baseline_gates_enabled=False,
         )
 
     def test_debug_and_terminal_forwarded_to_review_structure(self):
@@ -1460,6 +1657,7 @@ class AttemptEndDiffAndSignalTests(unittest.TestCase):
             terminal="x-terminal-emulator",
             debug_confirm=False,
             telemetry_dir=telemetry_dir,
+            baseline_gates_enabled=False,
         )
 
     def _events(self, telemetry_dir: Path, slug: str, spec_id: str, run_id: str) -> list[dict]:
@@ -1810,6 +2008,7 @@ class StallAbortTests(unittest.TestCase):
             terminal="x-terminal-emulator",
             debug_confirm=False,
             telemetry_dir=telemetry_dir,
+            baseline_gates_enabled=False,
         )
 
     def test_repeated_zero_change_identical_failure_aborts_before_max_attempts(self):

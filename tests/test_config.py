@@ -136,6 +136,26 @@ class DebugConfirmModeTests(unittest.TestCase):
             self.assertFalse(defaults["debug_confirm"], f"{off!r} should mean off")
 
 
+class BaselineGatesModeTests(unittest.TestCase):
+    def test_defaults_to_on(self):
+        with patch.dict("os.environ", {}, clear=True):
+            defaults = env_defaults()
+
+        self.assertTrue(defaults["baseline_gates"])
+
+    def test_harness_baseline_gates_env_var_off_values_stay_off(self):
+        for off in ("0", "false", "no", "off"):
+            with patch.dict("os.environ", {"HARNESS_BASELINE_GATES": off}, clear=True):
+                defaults = env_defaults()
+            self.assertFalse(defaults["baseline_gates"], f"{off!r} should mean off")
+
+    def test_harness_baseline_gates_env_var_on_stays_on(self):
+        with patch.dict("os.environ", {"HARNESS_BASELINE_GATES": "1"}, clear=True):
+            defaults = env_defaults()
+
+        self.assertTrue(defaults["baseline_gates"])
+
+
 class TelemetryDirDefaultTests(unittest.TestCase):
     def test_defaults_to_none(self):
         with patch.dict("os.environ", {}, clear=True):

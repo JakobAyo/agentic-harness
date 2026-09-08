@@ -35,16 +35,24 @@ def resolve_gates(settings: Settings) -> list[str]:
     return profile.gates(settings.project_dir, settings.package_manager, settings.min_coverage)
 
 
-def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attempt: int,
-              gate_timeout: int, reporter: Reporter) -> tuple[bool, str | None, list[str]]:
+def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path,
+              attempt: int | str, gate_timeout: int,
+              reporter: Reporter, *, baseline: bool = False) -> tuple[bool, str | None, list[str]]:
     """Run every gate (no early exit), aggregating all failures into one report.
+
+    `attempt` names this run in log filenames: an int produces the normal
+    "attempt-N.verify-idx.log", a str is used verbatim as the label (the
+    baseline pass -- see S-018 -- uses "baseline"). `baseline` tags the
+    emitted `gate_run` telemetry event so a pre-attempt baseline measurement
+    stays distinguishable in the log from a normal attempt's gate run.
 
     Returns (all_passed, failure_report, failed_cmds).
     """
+    label = attempt if isinstance(attempt, str) else f"attempt-{attempt}"
     failed_cmds: list[str] = []
     sections: list[str] = []
     for idx, cmd in enumerate(verify_cmds):
-        vlog = log_base / f"attempt-{attempt}.verify-{idx}.log"
+        vlog = log_base / f"{label}.verify-{idx}.log"
         t0 = time.monotonic()
         code, output = run_command(cmd, project_dir, vlog, gate_timeout)
         elapsed = time.monotonic() - t0
@@ -53,7 +61,7 @@ def _run_gates(verify_cmds: list[str], project_dir: Path, log_base: Path, attemp
             telemetry.emit(
                 "gate_run", cmd=cmd, index=idx, exit_code=code,
                 passed=code == 0, duration_s=elapsed, output_chars=len(output),
-                log_path=str(vlog.resolve()),
+                log_path=str(vlog.resolve()), baseline=baseline,
             )
         except Exception:
             pass
@@ -170,6 +178,27 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         prev_normalized_report: str | None = None
         prev_report_hash: str | None = None
         stall_streak = 0
+
+        # Baseline (S-018): before the coder ever touches the tree, measure
+        # which of this spec's gates are already red so a pre-existing
+        # failure (broken on the clean tree, not something the coder caused)
+        # never counts against an attempt. Only meaningful on a clean tree --
+        # a dirty one could already carry the coder's (or a prior run's)
+        # changes, which would make "baseline" a lie -- and only once per
+        # spec, never re-measured between its own attempts.
+        baseline_failed_cmds: set[str] = set()
+        if settings.baseline_gates_enabled:
+            if is_git_repo(settings.project_dir) and working_tree_clean(settings.project_dir):
+                reporter.baseline_start()
+                _, _, baseline_failed = _run_gates(
+                    verify_cmds, settings.project_dir, log_base, "baseline",
+                    settings.gate_timeout, reporter, baseline=True,
+                )
+                baseline_failed_cmds = set(baseline_failed)
+                reporter.baseline_result(baseline_failed)
+            elif is_git_repo(settings.project_dir):
+                reporter.baseline_skipped("working tree has uncommitted changes")
+
         for attempt in range(1, settings.max_attempts + 1):
             telemetry.set_attempt(attempt)
             reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
@@ -216,6 +245,33 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 verify_cmds, settings.project_dir, log_base, attempt,
                 settings.gate_timeout, reporter,
             )
+            # Subtract the baseline: a gate that was already red before this
+            # spec ran doesn't count against this attempt (S-018). The human
+            # still sees every gate's raw result above (reporter.verify_result
+            # in _run_gates ran unfiltered); only the pass/fail decision and
+            # what the coder is told changes.
+            if failure_report is not None and baseline_failed_cmds:
+                report_by_cmd = dict(
+                    zip(failed_cmds, failure_report.split(GATE_SECTION_SEPARATOR)))
+                effective_failed_cmds = [c for c in failed_cmds
+                                        if c not in baseline_failed_cmds]
+                preexisting_failing = [c for c in failed_cmds
+                                       if c in baseline_failed_cmds]
+                verify_ok = not effective_failed_cmds
+                failed_cmds = effective_failed_cmds
+                if verify_ok:
+                    failure_report = None
+                else:
+                    failure_report = GATE_SECTION_SEPARATOR.join(
+                        report_by_cmd[c] for c in effective_failed_cmds)
+                    if preexisting_failing:
+                        failure_report += (
+                            "\n\n---\n\nThe following gate(s) were already failing "
+                            "before this spec started (measured at baseline, on the "
+                            "clean tree) and are NOT this spec's job to fix -- do not "
+                            "try to fix them or weaken them to make them pass:\n"
+                            + "\n".join(f"- {c}" for c in preexisting_failing)
+                        )
             gates_ok = verify_ok
 
             # Structure gate: once the command gates are green, check the coder

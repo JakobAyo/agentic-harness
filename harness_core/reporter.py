@@ -148,6 +148,25 @@ class Reporter:
         self._outcomes.append(
             {"status": "skipped", "id": spec.id, "title": spec.title})
 
+    def baseline_start(self) -> None:
+        mark = self._glyph("◆", "*")
+        self._w(self._c(f"   {mark} baseline", "magenta")
+                + self._c(" · measuring pre-existing gate failures", "dim"))
+
+    def baseline_result(self, failed_cmds: list[str]) -> None:
+        if not failed_cmds:
+            self._w(self._c("     no pre-existing failures", "dim"))
+            return
+        mark = self._glyph("⚠", "!")
+        self._w(self._c(f"     {mark} pre-existing failure(s), not counted against "
+                        "this spec: ", "yellow")
+                + ", ".join(failed_cmds))
+
+    def baseline_skipped(self, reason: str) -> None:
+        mark = self._glyph("⚠", "!")
+        self._w(self._c(f"   {mark} baseline skipped ", "bold", "yellow")
+                + self._c(f"({reason}) -- every gate failure counts as usual", "yellow"))
+
     def attempt_start(self, attempt: int, total: int, model: str) -> None:
         mark = self._glyph("⟳", ">")
         self._w(self._c(f"   {mark} attempt {attempt}/{total}", "bold", "blue")
