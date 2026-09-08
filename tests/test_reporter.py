@@ -107,15 +107,15 @@ class ReviewPanelTests(unittest.TestCase):
         out = stream.getvalue()
         lines = out.splitlines()
 
-        pass_line = next(l for l in lines if "correctness" in l)
+        pass_line = next(line for line in lines if "correctness" in line)
         self.assertNotIn("no verdict", pass_line)
 
-        fail_line = next(l for l in lines if "test quality" in l)
+        fail_line = next(line for line in lines if "test quality" in line)
         self.assertTrue(fail_line.strip().startswith("X"))
         self.assertNotIn("no verdict", fail_line)
         self.assertIn("/tmp/r2.log", fail_line)
 
-        no_verdict_line = next(l for l in lines if "scope" in l)
+        no_verdict_line = next(line for line in lines if "scope" in line)
         self.assertIn("no verdict emitted", no_verdict_line)
         self.assertIn("/tmp/r3.log", no_verdict_line)
 
