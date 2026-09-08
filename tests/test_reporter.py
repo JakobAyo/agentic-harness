@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from harness_core.reporter import Reporter
 from harness_core.review import ReviewerVerdict
@@ -170,6 +171,36 @@ class CommitReportingTests(unittest.TestCase):
         self.assertIn("NOT committed", out)
         self.assertIn("/tmp/attempt-1.commit.log", out)
         self.assertNotIn("nothing to commit", out)
+
+
+class SpecStalledReportingTests(unittest.TestCase):
+    """Spec S-016: a stalled abort must read distinctly from `spec_failed`'s
+    generic "exhausted every attempt" message -- naming that the coder
+    stopped making progress."""
+
+    def test_stalled_message_names_no_progress_distinctly_from_exhausted(self):
+        reporter, stream = _reporter()
+        reporter.spec_stalled(
+            SimpleNamespace(id="S-1", title="Do a thing"),
+            4, 3, Path("/tmp/logs/S-1"),
+        )
+        out = stream.getvalue()
+        self.assertIn("STALL", out)
+        self.assertIn("S-1", out)
+        self.assertIn("no files changed", out)
+        self.assertIn("same failure repeated", out)
+        self.assertIn("/tmp/logs/S-1", out)
+        self.assertNotIn("still failing after", out)
+
+    def test_stalled_outcome_recorded_for_the_summary(self):
+        reporter, _ = _reporter()
+        reporter.spec_stalled(
+            SimpleNamespace(id="S-1", title="Do a thing"),
+            4, 3, Path("/tmp/logs/S-1"),
+        )
+        self.assertEqual(reporter._outcomes[-1]["status"], "stalled")
+        self.assertEqual(reporter._outcomes[-1]["id"], "S-1")
+        self.assertEqual(reporter._outcomes[-1]["attempts"], 4)
 
 
 if __name__ == "__main__":

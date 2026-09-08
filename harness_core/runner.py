@@ -100,12 +100,30 @@ def _files_changed(before: dict[str, str], after: dict[str, str]) -> int:
     return sum(1 for k in keys if before.get(k) != after.get(k))
 
 
+# A spec is "stalled" once this many consecutive attempts each changed zero
+# files and repeated the previous attempt's failure report at or above
+# STALL_SIMILARITY_THRESHOLD -- see S-016. Calibrated from a real stuck run:
+# attempts there measured similarity 0.904, 1.0, 0.9999, 0.9999 with
+# files_changed_by_coder == 0 throughout (~$3.80 and 18 minutes of retries
+# with byte-identical diffs), while a genuine change of failure in the same
+# run measured 0.009 -- comfortably below the threshold.
+STALL_THRESHOLD_ATTEMPTS = 3
+STALL_SIMILARITY_THRESHOLD = 0.95
+
+
 def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
                        commit: str | None, spec_t0: float,
                        failed_cmds: list[str], structure_ok: bool | None,
-                       review_ok: bool | None, log_base: Path) -> None:
+                       review_ok: bool | None, log_base: Path,
+                       stalled: bool = False) -> None:
     """Emit the one `spec_outcome` event for a spec run. Never raises -- a
-    failure here must never change what `process_spec` returns or stores."""
+    failure here must never change what `process_spec` returns or stores.
+
+    `stalled` distinguishes a spec aborted early because the coder stopped
+    making progress (see STALL_THRESHOLD_ATTEMPTS) from one that simply ran
+    out of attempts -- both are `status="failed"`, but only the former sets
+    this.
+    """
     try:
         branch = None
         if is_git_repo(settings.project_dir):
@@ -122,6 +140,7 @@ def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
             structure_ok=structure_ok,
             review_ok=review_ok,
             log_dir=str(log_base.resolve()),
+            stalled=stalled,
         )
     except Exception:
         pass
@@ -150,6 +169,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
         review_ok: bool | None = None
         prev_normalized_report: str | None = None
         prev_report_hash: str | None = None
+        stall_streak = 0
         for attempt in range(1, settings.max_attempts + 1):
             telemetry.set_attempt(attempt)
             reporter.attempt_start(attempt, settings.max_attempts, settings.coding_model)
@@ -290,6 +310,18 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                 pass
             prev_normalized_report, prev_report_hash = normalized_report, report_hash
 
+            # No-progress streak: an attempt only extends it when the coder
+            # touched no files AND the failure repeated (near-)identically --
+            # anything else (a file changed, or a materially different
+            # failure) resets it, so a later stall still needs the full
+            # STALL_THRESHOLD_ATTEMPTS run to trigger.
+            stalled_this_attempt = (
+                files_changed_by_coder == 0
+                and similarity_to_prev is not None
+                and similarity_to_prev >= STALL_SIMILARITY_THRESHOLD
+            )
+            stall_streak = stall_streak + 1 if stalled_this_attempt else 0
+
             if verify_ok:
                 commit = None
                 if is_git_repo(settings.project_dir):
@@ -344,6 +376,16 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
             failure_history.append({"attempt": attempt, "report": failure_report})
             rec.update(status="failed", attempts=attempt, updated_at=_now())
             state.save()
+
+            if stall_streak >= STALL_THRESHOLD_ATTEMPTS:
+                reporter.spec_stalled(spec, attempt, stall_streak, log_base)
+                _emit_spec_outcome(
+                    status="failed", attempt=attempt, settings=settings,
+                    commit=None, spec_t0=spec_t0, failed_cmds=failed_cmds,
+                    structure_ok=structure_ok, review_ok=review_ok,
+                    log_base=log_base, stalled=True,
+                )
+                return "failed"
 
         reporter.spec_failed(spec, settings.max_attempts, log_base)
         _emit_spec_outcome(

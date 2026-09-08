@@ -308,6 +308,28 @@ class Reporter:
                                "title": spec.title, "attempts": attempts,
                                "elapsed": elapsed})
 
+    def spec_stalled(self, spec, attempts: int, streak: int, log_base) -> None:
+        """A spec aborted early because the coder stopped making progress:
+        `streak` consecutive attempts each changed no files and repeated
+        (near-)identically the previous attempt's failure (see
+        runner.STALL_THRESHOLD_ATTEMPTS). Reported distinctly from
+        `spec_failed`'s "exhausted every attempt" so a human scanning run
+        output can tell a stuck coder from one that kept trying different
+        things and simply ran out of attempts.
+        """
+        elapsed = time.monotonic() - self._spec_start
+        mark = self._c(self._glyph("✗", "[STALL]"), "bold", "red")
+        self._w(f"   {mark} "
+                + self._c(f"STALL · {spec.id}", "bold", "red")
+                + self._c(f" · coder stopped making progress "
+                          f"({streak} consecutive attempts, no files changed, "
+                          f"same failure repeated)", "dim"))
+        self._w(self._c(f"     aborted after {attempts} attempt(s) · logs: {log_base}",
+                        "dim"))
+        self._outcomes.append({"status": "stalled", "id": spec.id,
+                               "title": spec.title, "attempts": attempts,
+                               "elapsed": elapsed})
+
     def spec_failed(self, spec, attempts: int, log_base) -> None:
         elapsed = time.monotonic() - self._spec_start
         mark = self._c(self._glyph("✗", "[FAIL]"), "bold", "red")
@@ -328,6 +350,7 @@ class Reporter:
         glyphs = {
             "passed": (self._glyph("✓", "ok"), "green"),
             "failed": (self._glyph("✗", "X"), "red"),
+            "stalled": (self._glyph("✗", "X"), "red"),
             "skipped": (self._glyph("⊘", "-"), "dim"),
         }
         for o in self._outcomes:
@@ -342,6 +365,8 @@ class Reporter:
                 tail = f"{o['attempts']} att · {_fmt_dur(o['elapsed'])}"
                 if o["status"] == "failed":
                     tail = self._c("failed · " + tail, "red")
+                elif o["status"] == "stalled":
+                    tail = self._c("stalled · " + tail, "red")
                 else:
                     tail = self._c(tail, "dim")
                 row += tail

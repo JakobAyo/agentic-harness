@@ -1765,6 +1765,185 @@ class AttemptEndDiffAndSignalTests(unittest.TestCase):
             self.assertEqual(Path(attempt_end["diff_path"]), diff_file.resolve())
 
 
+class StallAbortTests(unittest.TestCase):
+    """Spec S-016: a spec whose coder stops making progress -- consecutive
+    attempts that each change no files and repeat the previous attempt's
+    failure at/above `runner.STALL_SIMILARITY_THRESHOLD` -- aborts before
+    burning every remaining attempt, distinctly from one that simply
+    exhausts `max_attempts`.
+    """
+
+    def _make_settings(self, project_dir: Path, state_dir: Path,
+                       telemetry_dir: Path | None = None,
+                       max_attempts: int = 10) -> Settings:
+        return Settings(
+            specs=Path("/tmp/specs"),
+            project_dir=project_dir,
+            state_dir=state_dir,
+            logs_root=state_dir / "logs",
+            model="review-model",
+            coding_model="coding-model",
+            review_enabled=False,
+            review_panel=1,
+            structure_gate_enabled=False,
+            max_attempts=max_attempts,
+            driver=ClaudeDriver(),
+            claude_bin="claude",
+            package_manager="auto",
+            stack="auto",
+            min_coverage=0,
+            verify_override=None,
+            max_failure_chars=8000,
+            agent_timeout=60,
+            gate_timeout=60,
+            debug=False,
+            terminal="x-terminal-emulator",
+            debug_confirm=False,
+            telemetry_dir=telemetry_dir,
+        )
+
+    def test_repeated_zero_change_identical_failure_aborts_before_max_attempts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            telemetry_dir = Path(tmp) / "telemetry"
+            _init_repo(project_dir)
+
+            settings = self._make_settings(project_dir, state_dir, telemetry_dir,
+                                           max_attempts=10)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command",
+                               return_value=(1, "AssertionError: same failure every time")):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            rec = state.record(spec.id)
+            self.assertNotEqual(rec["status"], "passed")
+            # One baseline attempt (nothing to compare against yet) plus
+            # STALL_THRESHOLD_ATTEMPTS consecutive stalled ones -- well short
+            # of max_attempts=10.
+            self.assertEqual(rec["attempts"], runner.STALL_THRESHOLD_ATTEMPTS + 1)
+            self.assertLess(rec["attempts"], 10)
+            reporter.spec_stalled.assert_called_once()
+            reporter.spec_failed.assert_not_called()
+
+            path = telemetry_dir / slug / spec.id / run_id / "events.jsonl"
+            events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            outcome = next(e for e in events if e["event_type"] == "spec_outcome")
+            self.assertEqual(outcome["status"], "failed")
+            self.assertTrue(outcome["stalled"])
+
+    def test_attempt_that_changes_files_does_not_abort(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            def fake_invoke_agent(prompt, proj, model, *, access, bin, driver,
+                                  log_path, timeout, log_composition=False,
+                                  debug=False, terminal=None, stage=None):
+                # A different file each attempt: files_changed_by_coder is
+                # never zero, so the no-progress streak can never build even
+                # though the gate fails identically every time.
+                n = re.search(r"attempt-(\d+)\.", Path(log_path).name).group(1)
+                (proj / f"f{n}.txt").write_text(n, encoding="utf-8")
+                return True, ""
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=5)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", side_effect=fake_invoke_agent), \
+                 patch.object(runner, "run_command",
+                               return_value=(1, "AssertionError: same failure every time")):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            rec = state.record(spec.id)
+            self.assertEqual(rec["attempts"], 5)
+            reporter.spec_stalled.assert_not_called()
+            reporter.spec_failed.assert_called_once()
+
+    def test_materially_different_failure_does_not_abort(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            messages = [
+                "AssertionError: expected 1 got 2",
+                "TypeError: cannot concatenate str and int",
+                "KeyError: 'foo'",
+                "ValueError: invalid literal for int()",
+                "IndexError: list index out of range",
+            ]
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                n = int(re.search(r"attempt-(\d+)\.", log_path.name).group(1))
+                return (1, messages[(n - 1) % len(messages)])
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=5)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "failed")
+            rec = state.record(spec.id)
+            self.assertEqual(rec["attempts"], 5)
+            reporter.spec_stalled.assert_not_called()
+            reporter.spec_failed.assert_called_once()
+
+    def test_pass_on_a_later_attempt_is_unaffected_by_a_partial_stall_streak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            _init_repo(project_dir)
+
+            def fake_run_command(cmd, cwd, log_path, timeout):
+                n = int(re.search(r"attempt-(\d+)\.", log_path.name).group(1))
+                if n < 3:
+                    return (1, "AssertionError: same failure every time")
+                return (0, "ok")
+
+            settings = self._make_settings(project_dir, state_dir, max_attempts=5)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+            spec = Spec(id="S-1", title="Do a thing", verify=["mycmd"], body="",
+                       path=state_dir / "S-1.md", content_hash="hash")
+
+            # Two identical failures build a partial streak (below
+            # STALL_THRESHOLD_ATTEMPTS), then attempt 3 passes outright.
+            with patch.object(runner, "invoke_agent", return_value=(True, "")), \
+                 patch.object(runner, "run_command", side_effect=fake_run_command), \
+                 patch.object(runner, "git_commit", return_value=None):
+                status = runner.process_spec(spec, ["mycmd"], state, settings, reporter)
+
+            self.assertEqual(status, "passed")
+            rec = state.record(spec.id)
+            self.assertEqual(rec["status"], "passed")
+            self.assertEqual(rec["attempts"], 3)
+            reporter.spec_stalled.assert_not_called()
+            reporter.spec_passed.assert_called_once()
+
+
 class SpecBundleFinalisationTests(unittest.TestCase):
     """Spec S-009: process_spec's finally clause turns the spec's telemetry
     directory into a self-contained bundle (logs/, spec.md, state-record.json,
