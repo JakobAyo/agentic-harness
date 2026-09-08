@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
+from . import telemetry
 from ._subprocess import build_recorded_cmd, run_attached, run_capped, session_recorder
 from .config import DEFAULT_AGENT_TIMEOUT, DEFAULT_TERMINAL, MAX_FAILURE_CHARS
 from .specs import Spec
@@ -123,12 +125,40 @@ def _strip_session_control(text: str) -> str:
     return text
 
 
+def _emit_agent_call(*, stage: str | None, access: str, model: str, ok: bool,
+                     timed_out: bool, debug: bool, wall_ms: float,
+                     returncode: int | None, prompt: str, result_text: str,
+                     log_path: Path, usage: dict | None) -> None:
+    """Emit one `agent_call` telemetry event. Never raises -- a failure here
+    must never change what `invoke_agent` returns to its caller."""
+    try:
+        telemetry.emit(
+            "agent_call",
+            stage=stage,
+            access=access,
+            model=model,
+            ok=ok,
+            timed_out=timed_out,
+            debug=debug,
+            wall_ms=round(wall_ms),
+            returncode=returncode,
+            prompt_chars=len(prompt),
+            prompt_template_hash=telemetry.prompt_template_hash(stage),
+            result_chars=len(result_text or ""),
+            log_path=str(log_path.resolve()),
+            usage=usage,
+        )
+    except Exception:
+        pass
+
+
 def invoke_agent(prompt: str, project_dir: Path, model: str, *,
                  access: str, bin: str, driver, log_path: Path,
                  timeout: int = DEFAULT_AGENT_TIMEOUT,
                  log_composition: bool = False,
                  debug: bool = False,
-                 terminal: str | None = None) -> tuple[bool, str]:
+                 terminal: str | None = None,
+                 stage: str | None = None) -> tuple[bool, str]:
     """Run the active driver's agent. Returns (ok, result_text).
 
     `access` is a driver-neutral role ("write" or "read") that the driver
@@ -148,6 +178,12 @@ def invoke_agent(prompt: str, project_dir: Path, model: str, *,
     as `result_text`, so reviewers' `VERDICT:` lines are honoured exactly as
     in headless mode. When no session recorder is installed, this falls back
     to the old uncaptured launch.
+
+    `stage` identifies which prompt template produced this call (e.g.
+    "coder", "acceptance", "structure", "commit", "readme") for telemetry;
+    after every completed call, exactly one `agent_call` telemetry event is
+    emitted regardless of which of the three paths below was taken. This
+    never affects what is returned.
     """
     composition_header = f"{_compose_summary(prompt)}\n\n" if log_composition else ""
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,7 +194,17 @@ def invoke_agent(prompt: str, project_dir: Path, model: str, *,
 
         if recorder is None:
             launch_cmd = [terminal or DEFAULT_TERMINAL, "-e"] + interactive_cmd
-            returncode = run_attached(launch_cmd, cwd=project_dir)
+            t0 = time.monotonic()
+            try:
+                returncode = run_attached(launch_cmd, cwd=project_dir)
+            except Exception:
+                wall_ms = (time.monotonic() - t0) * 1000
+                _emit_agent_call(stage=stage, access=access, model=model, ok=False,
+                                 timed_out=False, debug=True, wall_ms=wall_ms,
+                                 returncode=None, prompt=prompt, result_text="",
+                                 log_path=log_path, usage=None)
+                raise
+            wall_ms = (time.monotonic() - t0) * 1000
             ok = returncode == 0
             log_path.write_text(
                 f"{composition_header}=== DEBUG MODE ===\n"
@@ -168,6 +214,14 @@ def invoke_agent(prompt: str, project_dir: Path, model: str, *,
                 f"=== PROMPT ===\n{prompt}\n\n[exit code: {returncode}]\n",
                 encoding="utf-8",
             )
+            # `returncode` here is the terminal emulator's own exit code, not
+            # the agent's -- it carries no real information, so telemetry
+            # records the agent's exit status as unknown.
+            _emit_agent_call(stage=stage, access=access, model=model, ok=ok,
+                             timed_out=False, debug=True, wall_ms=wall_ms,
+                             returncode=None, prompt=prompt,
+                             result_text=_DEBUG_UNCAPTURED_NOTE,
+                             log_path=log_path, usage=None)
             return ok, _DEBUG_UNCAPTURED_NOTE
 
         transcript_path = log_path.with_suffix(".session.log")
@@ -177,7 +231,17 @@ def invoke_agent(prompt: str, project_dir: Path, model: str, *,
             status_path=status_path, recorder=recorder,
         )
         launch_cmd = [terminal or DEFAULT_TERMINAL, "-e"] + session_cmd
-        run_attached(launch_cmd, cwd=project_dir)
+        t0 = time.monotonic()
+        try:
+            run_attached(launch_cmd, cwd=project_dir)
+        except Exception:
+            wall_ms = (time.monotonic() - t0) * 1000
+            _emit_agent_call(stage=stage, access=access, model=model, ok=False,
+                             timed_out=False, debug=True, wall_ms=wall_ms,
+                             returncode=None, prompt=prompt, result_text="",
+                             log_path=log_path, usage=None)
+            raise
+        wall_ms = (time.monotonic() - t0) * 1000
 
         have_transcript = transcript_path.exists() and transcript_path.stat().st_size > 0
         raw_transcript = (transcript_path.read_text(encoding="utf-8", errors="replace")
@@ -201,17 +265,35 @@ def invoke_agent(prompt: str, project_dir: Path, model: str, *,
             f"[exit code: {agent_status if agent_status is not None else 'unknown'}]\n",
             encoding="utf-8",
         )
+        _emit_agent_call(stage=stage, access=access, model=model, ok=ok,
+                         timed_out=False, debug=True, wall_ms=wall_ms,
+                         returncode=agent_status, prompt=prompt,
+                         result_text=result_text, log_path=log_path, usage=None)
         return ok, result_text
 
     cmd = driver.build_cmd(prompt, model, access, bin)
-    returncode, raw, err, timed_out = run_capped(cmd, cwd=project_dir, timeout=timeout)
-    if timed_out:
-        err += f"\n[HARNESS: agent killed after {timeout}s]"
-    ok, result_text = driver.parse_result(returncode, raw, timed_out, timeout)
+    t0 = time.monotonic()
+    try:
+        returncode, raw, err, timed_out = run_capped(cmd, cwd=project_dir, timeout=timeout)
+        if timed_out:
+            err += f"\n[HARNESS: agent killed after {timeout}s]"
+        ok, result_text, usage = driver.parse_result(returncode, raw, timed_out, timeout)
+    except Exception:
+        wall_ms = (time.monotonic() - t0) * 1000
+        _emit_agent_call(stage=stage, access=access, model=model, ok=False,
+                         timed_out=False, debug=False, wall_ms=wall_ms,
+                         returncode=None, prompt=prompt, result_text="",
+                         log_path=log_path, usage=None)
+        raise
+    wall_ms = (time.monotonic() - t0) * 1000
 
     log_path.write_text(
         f"{composition_header}=== PROMPT ===\n{prompt}\n\n=== STDOUT ===\n{raw}\n\n"
         f"=== STDERR ===\n{err}\n\n[exit code: {returncode}]\n",
         encoding="utf-8",
     )
+    _emit_agent_call(stage=stage, access=access, model=model, ok=ok,
+                     timed_out=timed_out, debug=False, wall_ms=wall_ms,
+                     returncode=returncode, prompt=prompt, result_text=result_text,
+                     log_path=log_path, usage=usage)
     return ok, result_text

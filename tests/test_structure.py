@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
 from harness_core.specs import Spec
 from harness_core.structure import (
@@ -22,6 +23,7 @@ from harness_core.structure import (
     parse_files_section,
     review_structure,
 )
+from harness_core import telemetry
 
 # The exact example tree shipped in specs/TEMPLATE.md.
 TEMPLATE_TREE = """\
@@ -456,6 +458,154 @@ class StructureDebugConfirmPromptTests(unittest.TestCase):
             self._run()
         self.assertIn(self.spec.id, captured["prompt"])
         self.assertIn("structure reviewer", captured["prompt"])
+
+
+class InvokeAgentStageTests(unittest.TestCase):
+    """Spec S-005: the structure reviewer's invoke_agent call is tagged with
+    stage="structure" for telemetry."""
+
+    def test_passes_stage_structure(self):
+        body = _body_with_files(
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── b.ts        -- ADD\n"
+        )
+        spec = Spec(id="S-1", title="t", verify=None, body=body,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "structure.log"
+            mock_invoke = MagicMock(return_value=(True, "VERDICT: PASS"))
+            with patch("harness_core.structure.changed_paths", return_value={}), \
+                 patch("harness_core.structure.invoke_agent", mock_invoke):
+                review_structure(spec, Path("/tmp/project"), "claude-opus-4-8",
+                                 "claude", ClaudeDriver(), log_path)
+
+            self.assertEqual(mock_invoke.call_args.kwargs["stage"], "structure")
+
+
+def _telemetry_settings(project_dir: Path, telemetry_dir: Path) -> Settings:
+    return Settings(
+        specs=Path("/tmp/specs"),
+        project_dir=project_dir,
+        state_dir=project_dir / ".harness",
+        logs_root=project_dir / ".harness" / "logs",
+        model="review-model",
+        coding_model="coding-model",
+        review_enabled=True,
+        review_panel=1,
+        structure_gate_enabled=True,
+        max_attempts=1,
+        driver=ClaudeDriver(),
+        claude_bin="claude",
+        package_manager="auto",
+        stack="auto",
+        min_coverage=0,
+        verify_override=None,
+        max_failure_chars=8000,
+        agent_timeout=60,
+        gate_timeout=60,
+        debug=False,
+        terminal="x-terminal-emulator",
+        debug_confirm=False,
+        telemetry_dir=telemetry_dir,
+    )
+
+
+class StructureVerdictTelemetryTests(unittest.TestCase):
+    """Spec S-007: `review_structure` emits exactly one `verdict` event, and
+    none at all when there is nothing enforceable to check."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.project_dir = Path(self._tmpdir.name) / "project"
+        self.project_dir.mkdir()
+        self.telemetry_dir = Path(self._tmpdir.name) / "telemetry"
+        self.log_path = self.project_dir / "attempt-1.structure.log"
+        self.body = _body_with_files(
+            "src/\n"
+            "├── a.ts        -- MODIFY\n"
+            "└── b.ts        -- ADD\n"
+        )
+
+    def _spec(self, body: str) -> Spec:
+        return Spec(id="S-1", title="t", verify=None, body=body,
+                    path=Path("/tmp/S-1.md"), content_hash="h")
+
+    def _events(self) -> list[dict]:
+        run_id = telemetry.current_run_id()
+        slug = telemetry.project_slug(self.project_dir)
+        path = self.telemetry_dir / slug / "_runs" / run_id / "events.jsonl"
+        if not path.is_file():
+            return []
+        events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        return [e for e in events if e["event_type"] == "verdict"]
+
+    def _begin_run(self) -> None:
+        telemetry.begin_run(_telemetry_settings(self.project_dir, self.telemetry_dir))
+
+    def test_deterministic_clean_emits_one_event_with_agent_not_invoked(self):
+        self._begin_run()
+        with patch("harness_core.structure.changed_paths",
+                   return_value={"src/a.ts": "M", "src/b.ts": "A"}), \
+             patch("harness_core.agent.run_capped") as capped:
+            review_structure(
+                self._spec(self.body), self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+            )
+        capped.assert_not_called()
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event["reviewer_kind"], "structure")
+        self.assertIsNone(event["lens"])
+        self.assertEqual(event["panel_index"], 1)
+        self.assertEqual(event["panel_size"], 1)
+        self.assertFalse(event["agent_invoked"])
+        self.assertTrue(event["passed"])
+        self.assertTrue(event["raw_verdict"])
+        self.assertFalse(event["debug_confirmed"])
+        self.assertEqual(event["feedback_chars"], 0)
+        self.assertTrue(Path(event["log_path"]).is_absolute())
+
+    def test_no_tagged_files_emits_no_verdict_event(self):
+        self._begin_run()
+        with patch("harness_core.structure.changed_paths") as changed, \
+             patch("harness_core.agent.run_capped") as capped:
+            review_structure(
+                self._spec("## Goal\n\nno files here\n"), self.project_dir,
+                "claude-opus-4-8", "claude", ClaudeDriver(), self.log_path,
+            )
+        changed.assert_not_called()
+        capped.assert_not_called()
+        self.assertEqual(self._events(), [])
+
+    def test_agent_path_emits_one_event_with_agent_invoked(self):
+        self._begin_run()
+
+        def fake_run_capped(cmd, **kwargs):
+            raw = json.dumps({"result": "extra file is benign\nVERDICT: PASS",
+                              "is_error": False})
+            return 0, raw, "", False
+
+        with patch("harness_core.structure.changed_paths",
+                   return_value={"src/a.ts": "M", "src/b.ts": "A", "extra.ts": "A"}), \
+             patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
+            review_structure(
+                self._spec(self.body), self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+            )
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertTrue(event["agent_invoked"])
+        self.assertTrue(event["passed"])
+        self.assertTrue(event["raw_verdict"])
+        self.assertTrue(event["agent_ok"])
 
 
 if __name__ == "__main__":

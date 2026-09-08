@@ -18,6 +18,7 @@ from .skills import sync_agent_skills
 from .state import State
 from .specs import Spec, load_specs
 from .telegram import TeeStream, TelegramNotifier
+from . import telemetry
 
 
 def build_parser(defaults: dict) -> argparse.ArgumentParser:
@@ -124,6 +125,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     help="Telegram bot token (HARNESS_TELEGRAM_TOKEN).")
     ap.add_argument("--telegram-chat-id", default=defaults["telegram_chat_id"],
                     help="Telegram chat id to send to (HARNESS_TELEGRAM_CHAT_ID).")
+    ap.add_argument("--telemetry-dir", default=defaults["telemetry_dir"],
+                    help="Central directory for local diagnostic run data, shared "
+                         "across projects (HARNESS_TELEMETRY_DIR; default: an "
+                         "OS-appropriate per-machine data directory).")
     ap.add_argument("--list", action="store_true", help="List specs + state and exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Show what would run (no model calls) and exit.")
@@ -177,6 +182,7 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
         debug=args.debug,
         terminal=args.terminal,
         debug_confirm=args.debug_confirm,
+        telemetry_dir=telemetry.resolve_dir(args.telemetry_dir),
     )
 
 
@@ -284,7 +290,12 @@ def main() -> int:
         if synced:
             reporter.skills_synced(synced)
 
-        return run_specs(specs, state, settings, reporter)
+        telemetry.begin_run(settings, specs, gates=resolve_gates(settings), stack=stack_name)
+
+        with telemetry.run_guard():
+            code = run_specs(specs, state, settings, reporter)
+        telemetry.end_run(code)
+        return code
     finally:
         if notifier:
             notifier.close()  # flush the tail of the run to Telegram

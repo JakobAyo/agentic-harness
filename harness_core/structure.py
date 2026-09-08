@@ -36,6 +36,7 @@ from .config import DEFAULT_AGENT_TIMEOUT, MAX_FAILURE_CHARS
 from .git import changed_paths
 from .review import VERDICT_PREFIX, confirm_missing_verdict, parse_verdict
 from .specs import Spec, select_sections, split_sections
+from . import telemetry
 
 VALID_TAGS = ("ADD", "MODIFY", "DELETE", "RENAME")
 
@@ -301,6 +302,31 @@ def build_structure_prompt(spec: Spec, report: StructureReport) -> str:
     ])
 
 
+def _emit_verdict_event(*, agent_invoked: bool, passed: bool,
+                        raw_verdict: bool | None, agent_ok: bool | None,
+                        debug_confirmed: bool, feedback: str | None,
+                        log_path: Path) -> None:
+    """Emit the one `verdict` event for the structure gate. Never raises --
+    a failure here must never change what `review_structure` returns."""
+    try:
+        telemetry.emit(
+            "verdict",
+            reviewer_kind="structure",
+            lens=None,
+            panel_index=1,
+            panel_size=1,
+            passed=passed,
+            raw_verdict=raw_verdict,
+            agent_ok=agent_ok,
+            agent_invoked=agent_invoked,
+            debug_confirmed=debug_confirmed,
+            feedback_chars=len(feedback or ""),
+            log_path=str(log_path.resolve()),
+        )
+    except Exception:
+        pass
+
+
 def review_structure(spec: Spec, project_dir: Path, model: str,
                      bin: str, driver, log_path: Path,
                      max_chars: int = MAX_FAILURE_CHARS,
@@ -334,39 +360,53 @@ def review_structure(spec: Spec, project_dir: Path, model: str,
 
     report = compare(section, changed_paths(project_dir))
     if report.clean:
+        _emit_verdict_event(agent_invoked=False, passed=True, raw_verdict=True,
+                            agent_ok=None, debug_confirmed=False, feedback=None,
+                            log_path=log_path)
         return True, None, True  # deterministic pass -- no agent needed
 
     ok, result_text = invoke_agent(
         build_structure_prompt(spec, report), project_dir, model,
         access="read", bin=bin, driver=driver, log_path=log_path, timeout=timeout,
-        debug=debug, terminal=terminal,
+        debug=debug, terminal=terminal, stage="structure",
     )
     verdict = parse_verdict(result_text)
+    debug_confirmed = False
+
     if verdict is True:
+        followed, feedback = True, None
+    else:
+        evidence = _render_report(report)
+        findings = (result_text or "").strip()
+        if not ok:
+            findings = ("(the structure reviewer agent itself errored; see its log "
+                        "-- treating the structure as not yet followed)\n\n" + findings)
+        elif verdict is None:
+            findings = ("(the structure reviewer did not emit a clear VERDICT line; "
+                        "treating the structure as not yet followed)\n\n" + findings)
+
+        followed = False
+        if verdict is None:
+            confirmed = confirm_missing_verdict(spec, "structure reviewer", debug, debug_confirm)
+            if confirmed is not None:
+                debug_confirmed = True
+                note = ("developer confirmed PASS at the debug prompt" if confirmed
+                        else "developer confirmed FAIL at the debug prompt")
+                try:
+                    with open(log_path, "a", encoding="utf-8") as f:
+                        f.write(f"\n=== DEBUG VERDICT CONFIRMATION ===\n{note}\n")
+                except OSError:
+                    pass
+                if confirmed:
+                    followed = True
+                else:
+                    findings = f"({note})\n\n{findings}"
+
+        feedback = None if followed else f"{evidence}\n\n{findings}"
+
+    _emit_verdict_event(agent_invoked=True, passed=followed, raw_verdict=verdict,
+                        agent_ok=ok, debug_confirmed=debug_confirmed,
+                        feedback=feedback, log_path=log_path)
+    if followed:
         return True, None, verdict
-
-    evidence = _render_report(report)
-    findings = (result_text or "").strip()
-    if not ok:
-        findings = ("(the structure reviewer agent itself errored; see its log "
-                    "-- treating the structure as not yet followed)\n\n" + findings)
-    elif verdict is None:
-        findings = ("(the structure reviewer did not emit a clear VERDICT line; "
-                    "treating the structure as not yet followed)\n\n" + findings)
-
-    if verdict is None:
-        confirmed = confirm_missing_verdict(spec, "structure reviewer", debug, debug_confirm)
-        if confirmed is not None:
-            note = ("developer confirmed PASS at the debug prompt" if confirmed
-                    else "developer confirmed FAIL at the debug prompt")
-            try:
-                with open(log_path, "a", encoding="utf-8") as f:
-                    f.write(f"\n=== DEBUG VERDICT CONFIRMATION ===\n{note}\n")
-            except OSError:
-                pass
-            if confirmed:
-                return True, None, verdict
-            findings = f"({note})\n\n{findings}"
-
-    feedback = f"{evidence}\n\n{findings}"
     return False, feedback[-max_chars:], verdict

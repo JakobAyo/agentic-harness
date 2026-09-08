@@ -57,20 +57,42 @@ class ClaudeDriver:
         ]
 
     def parse_result(self, returncode: int, raw: str, timed_out: bool,
-                     timeout: int) -> tuple[bool, str]:
+                     timeout: int) -> tuple[bool, str, dict | None]:
         """Unwrap `claude`'s `--output-format json` envelope into
-        ``(ok, result_text)``, falling back to the raw text if it isn't
-        valid JSON."""
+        ``(ok, result_text, usage)``, falling back to the raw text if it
+        isn't valid JSON. ``usage`` is the cost/token/timing data pulled from
+        the envelope (each field `None` when the envelope lacks it), or
+        `None` entirely when the raw output isn't valid JSON or the call
+        timed out."""
         if timed_out:
-            return False, f"agent exceeded the {timeout}s time limit and was killed"
+            return (False, f"agent exceeded the {timeout}s time limit and was killed",
+                    None)
         result_text, is_error = raw, returncode != 0
+        usage = None
         try:
             data = json.loads(raw)
             result_text = data.get("result", raw)
             is_error = bool(data.get("is_error", is_error))
+            usage_obj = data.get("usage") or {}
+            denials = data.get("permission_denials")
+            usage = {
+                "total_cost_usd": data.get("total_cost_usd"),
+                "duration_ms": data.get("duration_ms"),
+                "duration_api_ms": data.get("duration_api_ms"),
+                "num_turns": data.get("num_turns"),
+                "session_id": data.get("session_id"),
+                "stop_reason": data.get("stop_reason"),
+                "permission_denials": (len(denials) if isinstance(denials, list)
+                                       else None),
+                "input_tokens": usage_obj.get("input_tokens"),
+                "output_tokens": usage_obj.get("output_tokens"),
+                "cache_read_input_tokens": usage_obj.get("cache_read_input_tokens"),
+                "cache_creation_input_tokens": usage_obj.get("cache_creation_input_tokens"),
+                "model_usage": data.get("modelUsage"),
+            }
         except (json.JSONDecodeError, AttributeError):
             pass
-        return (not is_error), result_text
+        return (not is_error), result_text, usage
 
 
 class PiDriver:
@@ -112,13 +134,15 @@ class PiDriver:
         return cmd
 
     def parse_result(self, returncode: int, raw: str, timed_out: bool,
-                     timeout: int) -> tuple[bool, str]:
+                     timeout: int) -> tuple[bool, str, dict | None]:
         """pi prints its final assistant text straight to stdout in print
         mode -- there is no JSON envelope to unwrap, so success is just a
-        clean exit code."""
+        clean exit code. ``usage`` is always `None`: pi has no envelope to
+        extract cost/token/timing data from."""
         if timed_out:
-            return False, f"agent exceeded the {timeout}s time limit and was killed"
-        return (returncode == 0), raw
+            return (False, f"agent exceeded the {timeout}s time limit and was killed",
+                    None)
+        return (returncode == 0), raw, None
 
 
 _DRIVERS = {"claude": ClaudeDriver, "pi": PiDriver}

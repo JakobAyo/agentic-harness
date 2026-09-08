@@ -77,7 +77,7 @@ class ClaudeDriverParseResultTests(unittest.TestCase):
         driver = ClaudeDriver()
         raw = json.dumps({"result": "all good", "is_error": False})
 
-        ok, text = driver.parse_result(0, raw, timed_out=False, timeout=60)
+        ok, text, usage = driver.parse_result(0, raw, timed_out=False, timeout=60)
 
         self.assertTrue(ok)
         self.assertEqual(text, "all good")
@@ -86,7 +86,7 @@ class ClaudeDriverParseResultTests(unittest.TestCase):
         driver = ClaudeDriver()
         raw = json.dumps({"result": "oops", "is_error": True})
 
-        ok, text = driver.parse_result(0, raw, timed_out=False, timeout=60)
+        ok, text, usage = driver.parse_result(0, raw, timed_out=False, timeout=60)
 
         self.assertFalse(ok)
         self.assertEqual(text, "oops")
@@ -94,18 +94,80 @@ class ClaudeDriverParseResultTests(unittest.TestCase):
     def test_nonzero_exit_without_valid_json_is_treated_as_an_error(self):
         driver = ClaudeDriver()
 
-        ok, text = driver.parse_result(1, "not json", timed_out=False, timeout=60)
+        ok, text, usage = driver.parse_result(1, "not json", timed_out=False, timeout=60)
 
         self.assertFalse(ok)
         self.assertEqual(text, "not json")
+        self.assertIsNone(usage)
 
     def test_timed_out_returns_a_fallback_message_regardless_of_raw(self):
         driver = ClaudeDriver()
 
-        ok, text = driver.parse_result(0, "partial output", timed_out=True, timeout=42)
+        ok, text, usage = driver.parse_result(0, "partial output", timed_out=True, timeout=42)
 
         self.assertFalse(ok)
         self.assertIn("42s", text)
+        self.assertIsNone(usage)
+
+
+class ClaudeDriverParseResultUsageTests(unittest.TestCase):
+    def test_full_envelope_extracts_every_usage_field(self):
+        driver = ClaudeDriver()
+        raw = json.dumps({
+            "result": "all good",
+            "is_error": False,
+            "total_cost_usd": 0.1234,
+            "duration_ms": 5000,
+            "duration_api_ms": 4500,
+            "num_turns": 3,
+            "session_id": "sess-1",
+            "stop_reason": "end_turn",
+            "permission_denials": [{"tool": "Bash"}, {"tool": "Write"}],
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 50,
+                "cache_read_input_tokens": 10,
+                "cache_creation_input_tokens": 5,
+            },
+            "modelUsage": {"claude-sonnet-4-6": {"inputTokens": 100}},
+        })
+
+        ok, text, usage = driver.parse_result(0, raw, timed_out=False, timeout=60)
+
+        self.assertEqual(usage, {
+            "total_cost_usd": 0.1234,
+            "duration_ms": 5000,
+            "duration_api_ms": 4500,
+            "num_turns": 3,
+            "session_id": "sess-1",
+            "stop_reason": "end_turn",
+            "permission_denials": 2,
+            "input_tokens": 100,
+            "output_tokens": 50,
+            "cache_read_input_tokens": 10,
+            "cache_creation_input_tokens": 5,
+            "model_usage": {"claude-sonnet-4-6": {"inputTokens": 100}},
+        })
+
+    def test_envelope_with_missing_keys_yields_none_for_each_missing_field(self):
+        driver = ClaudeDriver()
+        raw = json.dumps({"result": "all good", "is_error": False})
+
+        ok, text, usage = driver.parse_result(0, raw, timed_out=False, timeout=60)
+
+        self.assertIsNotNone(usage)
+        for key in ("total_cost_usd", "duration_ms", "duration_api_ms", "num_turns",
+                    "session_id", "stop_reason", "permission_denials", "input_tokens",
+                    "output_tokens", "cache_read_input_tokens",
+                    "cache_creation_input_tokens", "model_usage"):
+            self.assertIsNone(usage[key], key)
+
+    def test_non_json_output_yields_no_usage(self):
+        driver = ClaudeDriver()
+
+        ok, text, usage = driver.parse_result(0, "not json", timed_out=False, timeout=60)
+
+        self.assertIsNone(usage)
 
 
 class GetDriverTests(unittest.TestCase):
@@ -188,26 +250,30 @@ class PiDriverParseResultTests(unittest.TestCase):
     def test_clean_exit_is_ok_with_raw_stdout_as_the_result(self):
         driver = PiDriver()
 
-        ok, text = driver.parse_result(0, "all good", timed_out=False, timeout=60)
+        ok, text, usage = driver.parse_result(0, "all good", timed_out=False, timeout=60)
 
         self.assertTrue(ok)
         self.assertEqual(text, "all good")
+        self.assertIsNone(usage)
 
     def test_nonzero_exit_is_an_error_with_raw_stdout_preserved(self):
         driver = PiDriver()
 
-        ok, text = driver.parse_result(1, "oops, something broke", timed_out=False, timeout=60)
+        ok, text, usage = driver.parse_result(1, "oops, something broke", timed_out=False,
+                                              timeout=60)
 
         self.assertFalse(ok)
         self.assertEqual(text, "oops, something broke")
+        self.assertIsNone(usage)
 
     def test_timed_out_returns_a_fallback_message_regardless_of_raw(self):
         driver = PiDriver()
 
-        ok, text = driver.parse_result(0, "partial output", timed_out=True, timeout=42)
+        ok, text, usage = driver.parse_result(0, "partial output", timed_out=True, timeout=42)
 
         self.assertFalse(ok)
         self.assertIn("42s", text)
+        self.assertIsNone(usage)
 
 
 if __name__ == "__main__":

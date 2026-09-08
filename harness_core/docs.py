@@ -80,4 +80,4 @@ def update_readme_best_effort(project_dir: Path, specs: list[Spec],
     )
     invoke_agent(prompt, project_dir, coding_model, access="write",
                 bin=bin, driver=driver, log_path=log_path, timeout=timeout,
-                debug=debug, terminal=terminal)
+                debug=debug, terminal=terminal, stage="readme")

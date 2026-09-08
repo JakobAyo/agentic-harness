@@ -12,10 +12,40 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from harness_core import telemetry
 from harness_core.agent import build_prompt, invoke_agent
+from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
 from harness_core.review import parse_verdict
 from harness_core.specs import Spec
+
+
+def _settings(project_dir: Path, telemetry_dir: Path) -> Settings:
+    return Settings(
+        specs=Path("/tmp/specs"),
+        project_dir=project_dir,
+        state_dir=project_dir / ".harness",
+        logs_root=project_dir / ".harness" / "logs",
+        model="review-model",
+        coding_model="coding-model",
+        review_enabled=True,
+        review_panel=1,
+        structure_gate_enabled=False,
+        max_attempts=1,
+        driver=ClaudeDriver(),
+        claude_bin="claude",
+        package_manager="auto",
+        stack="auto",
+        min_coverage=0,
+        verify_override=None,
+        max_failure_chars=8000,
+        agent_timeout=60,
+        gate_timeout=60,
+        debug=False,
+        terminal="x-terminal-emulator",
+        debug_confirm=False,
+        telemetry_dir=telemetry_dir,
+    )
 
 
 def _spec() -> Spec:
@@ -322,6 +352,185 @@ class DebugModeInvokeAgentTests(unittest.TestCase):
             attached.assert_not_called()
             self.assertTrue(ok)
             self.assertEqual(result_text, "ok")
+
+
+def _fake_run_capped_full_envelope(cmd, **kwargs):
+    return 0, json.dumps({
+        "result": "all good",
+        "is_error": False,
+        "total_cost_usd": 0.05,
+        "duration_ms": 1200,
+        "duration_api_ms": 900,
+        "num_turns": 2,
+        "session_id": "sess-9",
+        "stop_reason": "end_turn",
+        "permission_denials": [{"tool": "Bash"}],
+        "usage": {"input_tokens": 10, "output_tokens": 20},
+        "modelUsage": {"claude-sonnet-4-6": {"inputTokens": 10}},
+    }), "", False
+
+
+class AgentCallTelemetryTests(unittest.TestCase):
+    """Spec S-005: `invoke_agent` emits exactly one `agent_call` telemetry
+    event per call, carrying cost/token/timing usage and which prompt
+    template produced it."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _events(self, root: Path, slug: str, run_id: str) -> list[dict]:
+        path = root / slug / "_runs" / run_id / "events.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+    def test_headless_call_emits_one_agent_call_with_expected_fields(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            telemetry_dir = Path(tmp) / "telemetry"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            log_path = project_dir / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_capped",
+                      side_effect=_fake_run_capped_full_envelope):
+                ok, result_text = invoke_agent(
+                    prompt, project_dir, "claude-sonnet-4-6", access="write",
+                    bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                    stage="coder",
+                )
+
+            events = self._events(telemetry_dir, slug, run_id)
+            self.assertEqual(len(events), 1)
+            event = events[0]
+            self.assertEqual(event["event_type"], "agent_call")
+            self.assertEqual(event["stage"], "coder")
+            self.assertEqual(event["access"], "write")
+            self.assertEqual(event["model"], "claude-sonnet-4-6")
+            self.assertTrue(event["ok"])
+            self.assertFalse(event["timed_out"])
+            self.assertFalse(event["debug"])
+            self.assertIsInstance(event["wall_ms"], (int, float))
+            self.assertGreaterEqual(event["wall_ms"], 0)
+            self.assertEqual(event["returncode"], 0)
+            self.assertEqual(event["prompt_chars"], len(prompt))
+            self.assertEqual(event["result_chars"], len(result_text))
+            self.assertEqual(event["log_path"], str(log_path.resolve()))
+            self.assertIsNotNone(event["prompt_template_hash"])
+            self.assertEqual(
+                event["prompt_template_hash"], telemetry.prompt_template_hash("coder"))
+            self.assertEqual(event["usage"], {
+                "total_cost_usd": 0.05,
+                "duration_ms": 1200,
+                "duration_api_ms": 900,
+                "num_turns": 2,
+                "session_id": "sess-9",
+                "stop_reason": "end_turn",
+                "permission_denials": 1,
+                "input_tokens": 10,
+                "output_tokens": 20,
+                "cache_read_input_tokens": None,
+                "cache_creation_input_tokens": None,
+                "model_usage": {"claude-sonnet-4-6": {"inputTokens": 10}},
+            })
+
+    def test_no_telemetry_run_active_writes_no_file(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            telemetry_dir = Path(tmp) / "telemetry"
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            log_path = project_dir / "attempt-1.claude.log"
+            with patch.dict("os.environ", {"HARNESS_TELEMETRY_DIR": str(telemetry_dir)},
+                            clear=True), \
+                 patch("harness_core.agent.run_capped", side_effect=_fake_run_capped):
+                invoke_agent(prompt, project_dir, "claude-sonnet-4-6", access="write",
+                            bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                            stage="coder")
+
+            self.assertFalse(telemetry_dir.exists())
+
+    def test_timeout_emits_a_failed_agent_call_with_no_usage(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            telemetry_dir = Path(tmp) / "telemetry"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            def fake_timeout(cmd, **kwargs):
+                return 124, "partial", "", True
+
+            log_path = project_dir / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_capped", side_effect=fake_timeout):
+                ok, result_text = invoke_agent(
+                    prompt, project_dir, "claude-sonnet-4-6", access="write",
+                    bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                    timeout=42, stage="coder",
+                )
+
+            self.assertFalse(ok)
+            events = self._events(telemetry_dir, slug, run_id)
+            self.assertEqual(len(events), 1)
+            self.assertFalse(events[0]["ok"])
+            self.assertTrue(events[0]["timed_out"])
+            self.assertIsNone(events[0]["usage"])
+
+    def test_raising_driver_call_still_emits_an_agent_call_before_propagating(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            telemetry_dir = Path(tmp) / "telemetry"
+            settings = _settings(project_dir, telemetry_dir)
+            run_id = telemetry.begin_run(settings)
+            slug = telemetry.project_slug(project_dir)
+
+            log_path = project_dir / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_capped",
+                      side_effect=FileNotFoundError("claude: no such file")):
+                with self.assertRaises(FileNotFoundError):
+                    invoke_agent(
+                        prompt, project_dir, "claude-sonnet-4-6", access="write",
+                        bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                        stage="coder",
+                    )
+
+            events = self._events(telemetry_dir, slug, run_id)
+            self.assertEqual(len(events), 1)
+            event = events[0]
+            self.assertEqual(event["event_type"], "agent_call")
+            self.assertEqual(event["stage"], "coder")
+            self.assertFalse(event["ok"])
+            self.assertFalse(event["timed_out"])
+            self.assertIsNone(event["returncode"])
+            self.assertIsNone(event["usage"])
+
+    def test_telemetry_emit_failure_does_not_change_invoke_agent_return(self):
+        prompt = build_prompt(_spec(), None)
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            telemetry_dir = Path(tmp) / "telemetry"
+            settings = _settings(project_dir, telemetry_dir)
+            telemetry.begin_run(settings)
+
+            log_path = project_dir / "attempt-1.claude.log"
+            with patch("harness_core.agent.run_capped",
+                      side_effect=_fake_run_capped_full_envelope), \
+                 patch("harness_core.telemetry.emit", side_effect=RuntimeError("boom")):
+                ok, result_text = invoke_agent(
+                    prompt, project_dir, "claude-sonnet-4-6", access="write",
+                    bin="claude", driver=ClaudeDriver(), log_path=log_path,
+                    stage="coder",
+                )
+
+            self.assertTrue(ok)
+            self.assertTrue(result_text)
 
 
 if __name__ == "__main__":
