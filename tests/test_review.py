@@ -15,7 +15,8 @@ from unittest.mock import MagicMock, patch
 
 from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
-from harness_core.review import build_review_prompt, parse_verdict, review_acceptance
+from harness_core.review import (build_review_prompt, parse_verdict, parse_findings,
+                                  review_acceptance)
 from harness_core.specs import Spec
 from harness_core import telemetry
 
@@ -114,6 +115,18 @@ class BuildReviewPromptTests(unittest.TestCase):
         self.assertIn("GOAL_MARKER", prompt)
         self.assertIn("IMPL_MARKER", prompt)
 
+    def test_prompt_instructs_finding_format(self):
+        spec = Spec(id="S-000", title="dummy", verify=None, body=_FULL_BODY,
+                    path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+        prompt = build_review_prompt(spec)
+
+        self.assertIn("FINDING:", prompt)
+        self.assertIn("AC-N", prompt)
+        self.assertIn("MET", prompt)
+        self.assertIn("UNMET", prompt)
+        # FINDING: instruction must precede the VERDICT: instruction
+        self.assertLess(prompt.index("FINDING:"), prompt.index("VERDICT:"))
+
 
 class ParseVerdictTests(unittest.TestCase):
     def test_plain_pass(self):
@@ -195,6 +208,115 @@ class ParseVerdictTests(unittest.TestCase):
     def test_ambiguous_line_overrides_earlier_real_verdict(self):
         text = "VERDICT: PASS\nVERDICT: PASS or FAIL, unclear"
         self.assertIsNone(parse_verdict(text))
+
+
+class ParseFindingsTests(unittest.TestCase):
+    def test_well_formed_met(self):
+        result = parse_findings("FINDING: AC-1 | MET | file.py:10 | criterion satisfied")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+        self.assertTrue(result[0].met)
+        self.assertEqual(result[0].location, "file.py:10")
+        self.assertEqual(result[0].note, "criterion satisfied")
+
+    def test_well_formed_unmet(self):
+        result = parse_findings("FINDING: AC-2 | UNMET | file.py:15 | missing check")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-2")
+        self.assertFalse(result[0].met)
+
+    def test_partially_met_counts_as_unmet(self):
+        result = parse_findings("FINDING: AC-1 | PARTIALLY MET | src/ | only halfway")
+        self.assertEqual(len(result), 1)
+        self.assertFalse(result[0].met)
+
+    def test_id_normalisation_no_dash(self):
+        result = parse_findings("FINDING: AC3 | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_id_normalisation_space(self):
+        result = parse_findings("FINDING: ac 3 | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_id_normalisation_with_dash(self):
+        result = parse_findings("FINDING: AC-3 | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_id_normalisation_markdown_bold(self):
+        result = parse_findings("FINDING: **AC-3** | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_markdown_bold_line(self):
+        result = parse_findings("**FINDING: AC-1 | MET | file.py | ok**")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+        self.assertTrue(result[0].met)
+
+    def test_markdown_heading_prefix(self):
+        result = parse_findings("## FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+
+    def test_markdown_blockquote_prefix(self):
+        result = parse_findings("> FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+
+    def test_markdown_unordered_list_prefix(self):
+        result = parse_findings("- FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+
+    def test_markdown_ordered_list_prefix(self):
+        result = parse_findings("1. FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+
+    def test_markdown_inline_code(self):
+        result = parse_findings("`FINDING: AC-1 | MET | file.py | ok`")
+        self.assertEqual(len(result), 1)
+
+    def test_malformed_too_few_fields_skipped(self):
+        result = parse_findings("FINDING: AC-1 | MET | only three fields")
+        self.assertEqual(result, [])
+
+    def test_malformed_too_many_fields_skipped(self):
+        result = parse_findings("FINDING: AC-1 | MET | loc | note | extra")
+        self.assertEqual(result, [])
+
+    def test_malformed_no_pipes_skipped(self):
+        result = parse_findings("FINDING: garbled no pipes here at all")
+        self.assertEqual(result, [])
+
+    def test_unrecognisable_criterion_id_skipped(self):
+        result = parse_findings("FINDING: SOMETHING | MET | f | n")
+        self.assertEqual(result, [])
+
+    def test_empty_string_returns_empty_list(self):
+        self.assertEqual(parse_findings(""), [])
+
+    def test_none_returns_empty_list(self):
+        self.assertEqual(parse_findings(None), [])
+
+    def test_no_finding_lines_returns_empty_list(self):
+        self.assertEqual(parse_findings("VERDICT: PASS\nsome prose"), [])
+
+    def test_preserves_order(self):
+        text = (
+            "FINDING: AC-2 | UNMET | src/b.py | missing\n"
+            "FINDING: AC-1 | MET | src/a.py | ok\n"
+            "FINDING: AC-3 | MET | src/c.py | done\n"
+        )
+        result = parse_findings(text)
+        self.assertEqual([f.criterion_id for f in result], ["AC-2", "AC-1", "AC-3"])
+
+    def test_mixed_valid_and_malformed_only_valid_returned(self):
+        text = (
+            "FINDING: AC-1 | MET | f | n\n"
+            "FINDING: garbled\n"
+            "FINDING: AC-2 | UNMET | f | n\n"
+        )
+        result = parse_findings(text)
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+        self.assertEqual(result[1].criterion_id, "AC-2")
 
 
 class ReviewAccessRoleTests(unittest.TestCase):

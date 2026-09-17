@@ -35,6 +35,15 @@ _VERDICT_LABEL_RE = re.compile(r"\bVERDICT\s*:\s*(.*)$", re.IGNORECASE)
 _PASS_TOKEN_RE = re.compile(r"\bPASS(?:ED)?\b", re.IGNORECASE)
 _FAIL_TOKEN_RE = re.compile(r"\bFAIL(?:ED)?\b", re.IGNORECASE)
 
+# parse_findings uses a separate noise strategy that preserves the | field
+# separator. Inline Markdown decoration is stripped with a targeted RE; leading
+# line-level decoration (headings, blockquotes, list markers) is stripped with
+# a prefix RE. The AC id normaliser accepts AC-N, ACN, and ac N variants.
+_FINDINGS_INLINE_DECOR_RE = re.compile(r"[*_`~]+")
+_FINDINGS_LINE_PREFIX_RE = re.compile(r"^(?:[#>*\-]+\s*|\d+\.\s*)")
+_FINDINGS_LABEL_RE = re.compile(r"\bFINDING\s*:\s*(.+)$", re.IGNORECASE)
+_AC_ID_RE = re.compile(r"\bAC[\s\-]?(\d+)\b", re.IGNORECASE)
+
 # The sections the acceptance reviewer actually judges. Acceptance Criteria
 # is required -- without it there is nothing to review -- so its absence
 # falls back to the full spec body rather than risk silently dropping a
@@ -48,6 +57,13 @@ class ReviewerVerdict(NamedTuple):
     passed: bool
     log_path: Path
     verdict: bool | None
+
+
+class CriterionFinding(NamedTuple):
+    criterion_id: str  # normalised, e.g. "AC-1"
+    met: bool          # True iff reviewer reported MET; anything else is False
+    location: str      # evidence location from the FINDING: line
+    note: str          # short note from the FINDING: line
 
 # Distinct lenses for a multi-reviewer panel (see review_acceptance's
 # panel_size). Each steers a reviewer toward one class of problem, so a panel
@@ -100,10 +116,18 @@ def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
     parts += [
         "## Output format",
         "Go through each acceptance criterion and briefly state whether it is met "
-        "and the evidence. Then, as the VERY LAST line of your response, output "
-        "exactly one of the following as a plain, undecorated line -- no bold, "
-        "heading, blockquote, list marker, code formatting, or other Markdown "
-        "decoration around it:",
+        "and the evidence. Before your final verdict, emit one plain, undecorated "
+        "line per acceptance criterion, in the order the criteria appear in the "
+        "spec, using exactly this format:",
+        "FINDING: AC-N | MET | <evidence location> | <short note>",
+        "Use MET if the criterion is fully and correctly satisfied; use UNMET for "
+        "anything else, including partial satisfaction. Number the criteria 1-based "
+        "in the order they appear in the spec (AC-1 for the first criterion, AC-2 "
+        "for the second, and so on). Do not add any Markdown decoration to "
+        "FINDING: lines.",
+        "Then, as the VERY LAST line of your response, output exactly one of the "
+        "following as a plain, undecorated line -- no bold, heading, blockquote, "
+        "list marker, code formatting, or other Markdown decoration around it:",
         f"{VERDICT_PREFIX} PASS",
         f"{VERDICT_PREFIX} FAIL",
         "Output PASS only if every criterion is met. If any criterion is unmet, "
@@ -147,6 +171,46 @@ def parse_verdict(text: str) -> bool | None:
         # else: label present but no recognisable token -- not a verdict
         # line, leave the running verdict untouched.
     return verdict
+
+
+def _normalise_criterion_id(raw: str) -> str | None:
+    """Return "AC-N" for any recognisable AC id variant, or None if unrecognisable."""
+    m = _AC_ID_RE.search(raw)
+    if not m:
+        return None
+    return f"AC-{m.group(1)}"
+
+
+def parse_findings(text: str) -> list[CriterionFinding]:
+    """Parse FINDING: lines from a reviewer's output into an ordered list.
+
+    Each recognisable FINDING: line yields one CriterionFinding; malformed
+    lines are skipped without raising. Returns an empty list when no FINDING:
+    lines are found or when ``text`` is empty/None.
+    """
+    if not text:
+        return []
+    findings: list[CriterionFinding] = []
+    for line in text.splitlines():
+        cleaned = _FINDINGS_LINE_PREFIX_RE.sub("", line.strip())
+        cleaned = _FINDINGS_INLINE_DECOR_RE.sub("", cleaned)
+        m = _FINDINGS_LABEL_RE.search(cleaned)
+        if not m:
+            continue
+        parts = [p.strip() for p in m.group(1).split("|")]
+        if len(parts) != 4:
+            continue
+        criterion_raw, status_raw, location, note = parts
+        criterion_id = _normalise_criterion_id(criterion_raw)
+        if criterion_id is None:
+            continue
+        findings.append(CriterionFinding(
+            criterion_id=criterion_id,
+            met=status_raw.upper() == "MET",
+            location=location,
+            note=note,
+        ))
+    return findings
 
 
 # Serialises the debug-confirmation prompt so a reviewer panel's concurrent
