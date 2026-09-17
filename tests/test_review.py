@@ -380,19 +380,23 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIsNone(feedback)
 
     def test_majority_fail_aggregates_every_dissenting_reviewer(self):
+        # First reviewer (correctness) fails, triggering escalation; all three
+        # reviewers dissent, so all three feedback texts must appear.
         ok, feedback, _ = self._run([
-            (True, "ok\nVERDICT: PASS"),
+            (True, "unique-fail-C\nVERDICT: FAIL"),
             (True, "unique-fail-A\nVERDICT: FAIL"),
             (True, "unique-fail-B\nVERDICT: FAIL"),
         ], panel_size=3)
         self.assertFalse(ok)
         self.assertIn("unique-fail-A", feedback)
         self.assertIn("unique-fail-B", feedback)
+        self.assertIn("unique-fail-C", feedback)
 
     def test_tie_resolves_to_fail(self):
+        # First reviewer (correctness) fails to trigger escalation; 1/2 pass = tie = FAIL.
         ok, _, _ = self._run([
-            (True, "all good\nVERDICT: PASS"),
             (True, "missing X\nVERDICT: FAIL"),
+            (True, "all good\nVERDICT: PASS"),
         ], panel_size=2)
         self.assertFalse(ok)
 
@@ -406,6 +410,94 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIn("unique-fail-A", feedback)
         self.assertIn("boom, no verdict line", feedback)
         self.assertIn("reviewer agent itself errored", feedback)
+
+
+class EscalationTests(unittest.TestCase):
+    """S-025: two-phase panel execution — escalate to the full panel only on FAIL."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def _run_counting(self, verdicts, panel_size):
+        call_count = 0
+
+        original = _fake_run_capped_for(verdicts)
+
+        def counting_fake(cmd, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return original(cmd, **kwargs)
+
+        with patch("harness_core.agent.run_capped", side_effect=counting_fake):
+            result = review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=panel_size,
+            )
+        return result, call_count
+
+    def test_first_reviewer_pass_no_others_run(self):
+        # Correctness (index 0) passes → fast path; test_quality and scope never invoked.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "all good\nVERDICT: PASS"),   # correctness
+            (True, "VERDICT: FAIL"),               # test_quality (must not run)
+            (True, "VERDICT: FAIL"),               # scope (must not run)
+        ], panel_size=3)
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        self.assertEqual(len(verdicts), 1)
+        self.assertEqual(verdicts[0].lens, "correctness")
+        self.assertEqual(calls, 1)
+
+    def test_first_reviewer_fails_panel_overrules(self):
+        # Correctness fails, but test_quality and scope both pass → 2/3 = majority PASS.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "lone fail\nVERDICT: FAIL"),   # correctness
+            (True, "ok\nVERDICT: PASS"),           # test_quality
+            (True, "ok\nVERDICT: PASS"),           # scope
+        ], panel_size=3)
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        self.assertEqual(len(verdicts), 3)
+        self.assertEqual(calls, 3)
+        self.assertEqual([v.passed for v in verdicts], [False, True, True])
+
+    def test_first_reviewer_fails_panel_agrees(self):
+        # Correctness fails, remaining reviewers also fail → unanimous FAIL.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "fail-C\nVERDICT: FAIL"),   # correctness
+            (True, "fail-A\nVERDICT: FAIL"),   # test_quality
+            (True, "fail-B\nVERDICT: FAIL"),   # scope
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("fail-A", feedback)
+        self.assertIn("fail-B", feedback)
+        self.assertIn("fail-C", feedback)
+        self.assertEqual(calls, 3)
+
+    def test_first_reviewer_errors_triggers_escalation(self):
+        # A reviewer that errors has ok=False → treated as FAIL → escalation happens.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (False, "boom"),                    # correctness errors → FAIL
+            (True, "ok\nVERDICT: PASS"),        # test_quality
+            (True, "ok\nVERDICT: PASS"),        # scope
+        ], panel_size=3)
+        self.assertTrue(ok)  # 2/3 pass → majority PASS
+        self.assertEqual(calls, 3)
+        self.assertFalse(verdicts[0].passed)
+
+    def test_panel_size_1_unchanged(self):
+        # Single-reviewer path is unaffected by two-phase logic.
+        (ok, feedback, verdicts), calls = self._run_counting(
+            [(True, "missing X\nVERDICT: FAIL")], panel_size=1
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing X", feedback)
+        self.assertEqual(len(verdicts), 1)
+        self.assertIsNone(verdicts[0].lens)
+        self.assertEqual(calls, 1)
 
 
 class ReviewPanelVerdictTests(unittest.TestCase):
@@ -426,14 +518,15 @@ class ReviewPanelVerdictTests(unittest.TestCase):
             )
 
     def test_panel_verdicts_label_each_lens_and_its_pass_fail(self):
+        # First reviewer (correctness) fails to trigger escalation so all three run.
         _, _, verdicts = self._run([
-            (True, "ok\nVERDICT: PASS"),
+            (True, "fail\nVERDICT: FAIL"),
             (True, "bad\nVERDICT: FAIL"),
             (True, "ok\nVERDICT: PASS"),
         ], panel_size=3)
         self.assertEqual([v.lens for v in verdicts],
                          ["correctness", "test quality", "scope"])
-        self.assertEqual([v.passed for v in verdicts], [True, False, True])
+        self.assertEqual([v.passed for v in verdicts], [False, False, True])
 
     def test_panel_verdict_log_paths_are_per_reviewer(self):
         _, _, verdicts = self._run([
@@ -450,13 +543,14 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertEqual(verdicts[0].log_path, self.log_path)
 
     def test_verdict_field_carries_the_raw_three_state_result(self):
-        # PASS and a genuine FAIL both carry their parsed verdict through...
+        # First reviewer fails to trigger escalation; all three carry their
+        # parsed verdict (True/False) through.
         _, _, verdicts = self._run([
-            (True, "ok\nVERDICT: PASS"),
+            (True, "fail\nVERDICT: FAIL"),
             (True, "bad\nVERDICT: FAIL"),
             (True, "ok\nVERDICT: PASS"),
         ], panel_size=3)
-        self.assertEqual([v.verdict for v in verdicts], [True, False, True])
+        self.assertEqual([v.verdict for v in verdicts], [False, False, True])
 
     def test_no_usable_verdict_is_distinct_from_a_genuine_fail(self):
         # ...but a reviewer that never emits a VERDICT line -- whether it
@@ -480,13 +574,23 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def test_panel_runs_concurrently(self):
-        """A 3-way barrier that all reviewers must reach would deadlock under
-        sequential execution but completes when reviewers run concurrently."""
+        """After the first reviewer fails, the remaining reviewers run concurrently.
+        A 2-way barrier between reviewers 1 and 2 would deadlock under sequential
+        execution but completes when they run in parallel."""
         import threading
 
-        barrier = threading.Barrier(3, timeout=5)
+        barrier = threading.Barrier(2, timeout=5)
 
         def fake_barrier_run_capped(cmd, **kwargs):
+            prompt = ""
+            for j, arg in enumerate(cmd):
+                if arg == "-p" and j + 1 < len(cmd):
+                    prompt = cmd[j + 1]
+                    break
+            if "correctness" in prompt:
+                # First reviewer fails to trigger escalation.
+                return 0, json.dumps({"result": "VERDICT: FAIL", "is_error": False}), "", False
+            # Remaining reviewers must reach the barrier simultaneously.
             barrier.wait()
             return 0, json.dumps({"result": "ok\nVERDICT: PASS", "is_error": False}), "", False
 
@@ -496,14 +600,14 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                 "claude", ClaudeDriver(), self.log_path,
                 panel_size=3,
             )
-        self.assertTrue(ok)
+        self.assertTrue(ok)   # 2/3 pass → majority PASS
         self.assertEqual(len(verdicts), 3)
 
     def test_panel_verdicts_stay_in_panel_order_when_reviewers_finish_out_of_order(self):
-        """Reviewer 0 finishes last; verdicts must still be in panel order."""
+        """Scope (r2) finishes before test_quality (r1) during escalation;
+        verdicts must still be returned in panel order [r0, r1, r2]."""
         import threading
 
-        r1_done = threading.Event()
         r2_done = threading.Event()
 
         def fake_ordered_run_capped(cmd, **kwargs):
@@ -513,13 +617,12 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                     prompt = cmd[j + 1]
                     break
             if "correctness" in prompt:
-                # r0 waits for r1 and r2 to signal completion first
-                r1_done.wait(timeout=5)
-                r2_done.wait(timeout=5)
-                return (0, json.dumps({"result": "r0-pass\nVERDICT: PASS",
+                # r0 fails immediately to trigger escalation.
+                return (0, json.dumps({"result": "r0-fail\nVERDICT: FAIL",
                                        "is_error": False}), "", False)
             elif "test quality" in prompt:
-                r1_done.set()
+                # r1 waits for r2 to finish first.
+                r2_done.wait(timeout=5)
                 return (0, json.dumps({"result": "r1-fail\nVERDICT: FAIL",
                                        "is_error": False}), "", False)
             else:  # scope
@@ -534,9 +637,9 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                 panel_size=3,
             )
 
-        # Despite finishing in order r2, r1, r0 — verdicts stay in panel order.
+        # r2 (scope) finished before r1 (test_quality) — verdicts stay in panel order.
         self.assertEqual([v.lens for v in verdicts], ["correctness", "test quality", "scope"])
-        self.assertEqual([v.passed for v in verdicts], [True, False, True])
+        self.assertEqual([v.passed for v in verdicts], [False, False, True])
 
 
 class DebugModeReviewTests(unittest.TestCase):
@@ -668,12 +771,21 @@ class DebugConfirmPromptTests(unittest.TestCase):
         self.assertIn("acceptance reviewer", captured["prompt"])
 
     def test_panel_prompts_never_interleave_and_name_their_lens(self):
-        """A missing-verdict panel of 3 must serialise the prompt (never more
-        than one input() call in flight) and each prompt names its lens."""
+        """Prompts for a panel's no-verdict reviewers must be serialised (never
+        more than one input() call in flight) and each must name its lens.
+
+        With two-phase execution: reviewer 0 runs first, gets no-verdict, and
+        is prompted.  Its prompt is answered "n" (FAIL) to trigger escalation;
+        reviewers 1 and 2 then run concurrently, each gets a no-verdict prompt
+        (answered "y"), and those prompts must not interleave.
+        """
         lock = threading.Lock()
         in_flight = 0
         overlapped = False
         prompts: list[str] = []
+        # First prompt (reviewer 0): answer "n" to force escalation.
+        # Next two prompts (reviewers 1 and 2): answer "y" to confirm pass.
+        answers = iter(["n", "y", "y"])
 
         def fake_input(prompt):
             nonlocal in_flight, overlapped
@@ -685,7 +797,7 @@ class DebugConfirmPromptTests(unittest.TestCase):
             prompts.append(prompt)
             with lock:
                 in_flight -= 1
-            return "y"
+            return next(answers)
 
         with patch("sys.stdin.isatty", return_value=True), \
              patch("builtins.input", side_effect=fake_input):
@@ -695,8 +807,9 @@ class DebugConfirmPromptTests(unittest.TestCase):
         self.assertEqual(len(prompts), 3)
         for lens_label in ("correctness", "test quality", "scope"):
             self.assertTrue(any(lens_label in p for p in prompts))
+        # reviewer 0 FAIL (developer said "n"), reviewers 1+2 PASS ("y") → 2/3 majority PASS.
         self.assertTrue(ok)
-        self.assertTrue(all(v.passed for v in verdicts))
+        self.assertEqual([v.passed for v in verdicts], [False, True, True])
 
 
 class ReviewFeedbackAggregationTests(unittest.TestCase):
@@ -856,10 +969,11 @@ class VerdictTelemetryTests(unittest.TestCase):
         telemetry.begin_run(_telemetry_settings(self.project_dir, self.telemetry_dir))
 
     def test_panel_of_three_emits_three_events_in_panel_order(self):
+        # First reviewer (correctness) fails to trigger escalation so all three run.
         self._begin_run()
         with patch("harness_core.agent.run_capped",
                    side_effect=_fake_run_capped_for([
-                       (True, "ok\nVERDICT: PASS"),
+                       (True, "ok\nVERDICT: FAIL"),
                        (True, "bad\nVERDICT: FAIL"),
                        (True, "ok\nVERDICT: PASS"),
                    ])):
@@ -875,12 +989,12 @@ class VerdictTelemetryTests(unittest.TestCase):
         self.assertEqual([e["lens"] for e in events],
                          ["correctness", "test quality", "scope"])
         self.assertTrue(all(e["reviewer_kind"] == "acceptance" for e in events))
-        self.assertEqual([e["passed"] for e in events], [True, False, True])
-        self.assertEqual([e["raw_verdict"] for e in events], [True, False, True])
+        self.assertEqual([e["passed"] for e in events], [False, False, True])
+        self.assertEqual([e["raw_verdict"] for e in events], [False, False, True])
         self.assertTrue(all(e["agent_ok"] for e in events))
         self.assertTrue(all(e["debug_confirmed"] is False for e in events))
-        self.assertEqual(events[0]["feedback_chars"], 0)  # PASS -> no feedback
-        self.assertGreater(events[1]["feedback_chars"], 0)  # FAIL -> feedback text
+        self.assertGreater(events[0]["feedback_chars"], 0)  # FAIL -> feedback text
+        self.assertEqual(events[2]["feedback_chars"], 0)    # PASS -> no feedback
         self.assertEqual(
             [Path(e["log_path"]).name for e in events],
             ["attempt-1.review.r1.log", "attempt-1.review.r2.log", "attempt-1.review.r3.log"],
@@ -905,10 +1019,12 @@ class VerdictTelemetryTests(unittest.TestCase):
         self.assertIsNone(events["test quality"]["raw_verdict"])
 
     def test_exception_in_one_reviewer_still_yields_panel_size_events(self):
+        # Exception in correctness (reviewer 0) triggers escalation; test_quality
+        # and scope run and both pass.  All three events must still be emitted.
         self._begin_run()
 
         def fake_invoke(prompt, *args, **kwargs):
-            if "test quality" in prompt:
+            if "correctness" in prompt:
                 raise RuntimeError("boom")
             return True, "ok\nVERDICT: PASS"
 
@@ -920,14 +1036,14 @@ class VerdictTelemetryTests(unittest.TestCase):
 
         events = sorted(self._events(), key=lambda e: e["panel_index"])
         self.assertEqual(len(events), 3)
-        failed = next(e for e in events if e["lens"] == "test quality")
+        failed = next(e for e in events if e["lens"] == "correctness")
         self.assertFalse(failed["passed"])
         self.assertIsNone(failed["raw_verdict"])
         self.assertFalse(failed["agent_ok"])
         self.assertFalse(failed["debug_confirmed"])
         self.assertGreater(failed["feedback_chars"], 0)
 
-        others = [e for e in events if e["lens"] != "test quality"]
+        others = [e for e in events if e["lens"] != "correctness"]
         self.assertTrue(all(e["passed"] for e in others))
         self.assertTrue(all(e["agent_ok"] for e in others))
 

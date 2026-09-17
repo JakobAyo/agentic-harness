@@ -455,17 +455,19 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     """Run the acceptance reviewer(s). Returns (met, feedback, verdicts).
 
     With ``panel_size`` 1 (the default), this runs exactly one reviewer, same
-    as before. With a larger panel, that many independent reviewers run
-    concurrently, each steered toward a distinct lens (see LENSES), and the
-    overall verdict is PASS only when a majority of them return PASS.
+    as before. With a larger panel, the first reviewer (correctness lens) runs
+    alone; the remaining reviewers run only when the first returns FAIL (or
+    errors / emits no usable verdict). The overall verdict is PASS only when a
+    majority of the reviewers that ran return PASS, so a lone dissenting first
+    reviewer can still be overruled by the rest of the panel.
 
     ``met`` is (True, None) when the panel passes, else (False, feedback) where
     feedback aggregates the dissenting (FAIL) reviewers' findings, truncated to
     the same budget used for gate failures, ready to feed back to the coder.
 
-    ``verdicts`` is one :class:`ReviewerVerdict` per reviewer, in panel order,
-    for the reporter to break down which lens passed or failed. It is returned
-    whether the panel passed or failed.
+    ``verdicts`` is one :class:`ReviewerVerdict` per reviewer that actually
+    ran, in panel order. Reviewers that were never invoked (because the first
+    reviewer passed) appear nowhere in this list and are not reported as passing.
     """
     panel_size = max(1, panel_size)
 
@@ -489,20 +491,38 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
                                 unmet_criterion_ids=[], finding_count=0)
         return ok, fb, _lens_label(lens) if lens else None, rlog, verdict
 
-    with ThreadPoolExecutor(max_workers=panel_size) as executor:
-        futures = [executor.submit(_task, i) for i in range(panel_size)]
+    if panel_size == 1:
+        ok, fb, lens_label, rlog, verdict = _task(0)
+        verdicts: list[ReviewerVerdict] = [
+            ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog, verdict=verdict)
+        ]
+        feedbacks: list[str | None] = [fb]
+    else:
+        # Phase 1: run reviewer 0 first.  LENSES[0] is the correctness lens,
+        # chosen deliberately as the first-pass gate (see LENSES ordering).
+        first_ok, first_fb, first_lens, first_rlog, first_verdict = _task(0)
+        first_rv = ReviewerVerdict(lens=first_lens, passed=first_ok,
+                                   log_path=first_rlog, verdict=first_verdict)
+        if first_ok:
+            # Fast path: first reviewer passed; remaining reviewers are not invoked.
+            return True, None, [first_rv]
 
-    # Collect in submission order so verdicts[i] always belongs to reviewer i.
-    verdicts: list[ReviewerVerdict] = []
-    feedbacks: list[str | None] = []
-    for fut in futures:
-        ok, fb, lens_label, rlog, verdict = fut.result()
-        verdicts.append(ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog,
-                                        verdict=verdict))
-        feedbacks.append(fb)
+        # Phase 2: first reviewer failed (or errored / emitted no usable verdict).
+        # Run the remaining reviewers concurrently; their combined vote, together
+        # with reviewer 0's FAIL, decides the final majority verdict.
+        with ThreadPoolExecutor(max_workers=panel_size - 1) as executor:
+            futures = [executor.submit(_task, i) for i in range(1, panel_size)]
+        verdicts = [first_rv]
+        feedbacks = [first_fb]
+        # Collect in submission order so verdicts[i] always belongs to reviewer i.
+        for fut in futures:
+            ok2, fb2, lens2, rlog2, verdict2 = fut.result()
+            verdicts.append(ReviewerVerdict(lens=lens2, passed=ok2,
+                                            log_path=rlog2, verdict=verdict2))
+            feedbacks.append(fb2)
 
     passes = sum(1 for v in verdicts if v.passed)
-    if passes * 2 > panel_size:
+    if passes * 2 > len(verdicts):
         return True, None, verdicts
 
     dissenting = [(i, v, fb) for i, (v, fb) in enumerate(zip(verdicts, feedbacks))
