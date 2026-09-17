@@ -949,6 +949,84 @@ class VerdictTelemetryTests(unittest.TestCase):
         self.assertTrue(events[0]["passed"])
         self.assertIsNone(events[0]["raw_verdict"])
 
+    def test_verdict_event_carries_unmet_ids_and_finding_count_when_findings_present(self):
+        self._begin_run()
+        reviewer_output = (
+            "FINDING: AC-1 | UNMET | file.py:1 | missing check\n"
+            "FINDING: AC-2 | MET | file.py:2 | ok\n"
+            "FINDING: AC-3 | UNMET | file.py:3 | wrong logic\n"
+            "VERDICT: FAIL"
+        )
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, reviewer_output)):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["finding_count"], 3)
+        self.assertEqual(events[0]["unmet_criterion_ids"], ["AC-1", "AC-3"])
+
+    def test_verdict_event_carries_empty_list_and_zero_when_no_findings(self):
+        self._begin_run()
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, "prose only, no finding lines\nVERDICT: FAIL")):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["unmet_criterion_ids"], [])
+        self.assertEqual(events[0]["finding_count"], 0)
+
+    def test_verdict_event_carries_empty_list_and_zero_when_agent_errored(self):
+        self._begin_run()
+
+        def fake_invoke(prompt, *args, **kwargs):
+            raise RuntimeError("agent boom")
+
+        with patch("harness_core.review.invoke_agent", side_effect=fake_invoke):
+            ok, _, _ = review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        self.assertFalse(ok)
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["unmet_criterion_ids"], [])
+        self.assertEqual(events[0]["finding_count"], 0)
+
+    def test_telemetry_failure_does_not_change_verdict(self):
+        self._begin_run()
+        reviewer_output = (
+            "FINDING: AC-1 | UNMET | file.py:1 | missing\n"
+            "VERDICT: FAIL"
+        )
+        original_emit = telemetry.emit
+
+        def failing_emit(event_type, **kwargs):
+            if event_type == "verdict":
+                raise OSError("disk full")
+            original_emit(event_type, **kwargs)
+
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, reviewer_output)), \
+             patch("harness_core.telemetry.emit", side_effect=failing_emit):
+            ok, feedback, verdicts = review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        self.assertFalse(ok)
+        self.assertIn("missing", feedback)
+        self.assertEqual(len(verdicts), 1)
+        self.assertFalse(verdicts[0].passed)
+
 
 if __name__ == "__main__":
     unittest.main()

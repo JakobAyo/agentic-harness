@@ -330,7 +330,8 @@ def confirm_missing_verdict(spec: Spec, reviewer_label: str, debug: bool,
 def _emit_verdict_event(*, lens: str | None, panel_index: int, panel_size: int,
                         passed: bool, raw_verdict: bool | None,
                         agent_ok: bool | None, debug_confirmed: bool,
-                        feedback: str | None, log_path: Path) -> None:
+                        feedback: str | None, log_path: Path,
+                        unmet_criterion_ids: list[str], finding_count: int) -> None:
     """Emit one `verdict` event for a single acceptance reviewer. Never
     raises -- a failure here must never change what the reviewer returns."""
     try:
@@ -346,6 +347,8 @@ def _emit_verdict_event(*, lens: str | None, panel_index: int, panel_size: int,
             debug_confirmed=debug_confirmed,
             feedback_chars=len(feedback or ""),
             log_path=str(log_path.resolve()),
+            unmet_criterion_ids=unmet_criterion_ids,
+            finding_count=finding_count,
         )
     except Exception:
         pass
@@ -397,6 +400,9 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     )
     verdict = parse_verdict(result_text)
     debug_confirmed = False
+    findings = parse_findings(result_text)
+    finding_count = len(findings)
+    unmet_criterion_ids = [f.criterion_id for f in findings if not f.met]
 
     if verdict is True:
         met, feedback = True, None
@@ -427,7 +433,9 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
                         panel_index=panel_index, panel_size=panel_size,
                         passed=met, raw_verdict=verdict, agent_ok=ok,
                         debug_confirmed=debug_confirmed, feedback=feedback,
-                        log_path=log_path)
+                        log_path=log_path,
+                        unmet_criterion_ids=unmet_criterion_ids,
+                        finding_count=finding_count)
     return met, feedback, verdict
 
 
@@ -477,7 +485,8 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
             _emit_verdict_event(lens=_lens_label(lens) if lens else None,
                                 panel_index=i + 1, panel_size=panel_size,
                                 passed=ok, raw_verdict=verdict, agent_ok=False,
-                                debug_confirmed=False, feedback=fb, log_path=rlog)
+                                debug_confirmed=False, feedback=fb, log_path=rlog,
+                                unmet_criterion_ids=[], finding_count=0)
         return ok, fb, _lens_label(lens) if lens else None, rlog, verdict
 
     with ThreadPoolExecutor(max_workers=panel_size) as executor:
