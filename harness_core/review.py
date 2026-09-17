@@ -213,6 +213,74 @@ def parse_findings(text: str) -> list[CriterionFinding]:
     return findings
 
 
+def _aggregate_dissenting_feedback(
+    dissenting: list[tuple[int, ReviewerVerdict, str | None]],
+    max_chars: int,
+) -> str:
+    """Group dissenting findings by criterion id, deduplicate, and trim to budget.
+
+    Every unmet criterion is represented even when combined reviewer text
+    exceeds ``max_chars``. Prose-only reviewers (no parseable FINDING: lines)
+    contribute their raw text as separate sections. Trimming is marked
+    explicitly with ``[trimmed]``; a whole section is never silently dropped.
+    """
+    criterion_entries: dict[str, list[tuple[str, str, str]]] = {}
+    prose_sections: list[tuple[str, str]] = []
+
+    for i, v, fb in dissenting:
+        reviewer_label = (f"Reviewer {i + 1} ({v.lens})" if v.lens
+                          else f"Reviewer {i + 1}")
+        text = fb or ""
+        unmet = [f for f in parse_findings(text) if not f.met]
+
+        if not unmet:
+            if text.strip():
+                prose_sections.append((reviewer_label, text))
+        else:
+            for finding in unmet:
+                cid = finding.criterion_id
+                if cid not in criterion_entries:
+                    criterion_entries[cid] = []
+                key = (finding.location, finding.note)
+                if key not in {(e[0], e[1]) for e in criterion_entries[cid]}:
+                    criterion_entries[cid].append(
+                        (finding.location, finding.note, reviewer_label)
+                    )
+
+    sections: list[str] = []
+    for cid, entries in criterion_entries.items():
+        lines = [f"- {cid} UNMET | {e[0]} | {e[1]} (via {e[2]})"
+                 for e in entries]
+        sections.append(f"### {cid}\n" + "\n".join(lines))
+    for reviewer_label, prose in prose_sections:
+        sections.append(
+            f"### {reviewer_label} (no structured findings)\n{prose}"
+        )
+
+    if not sections:
+        return ""
+
+    _TRIM_MARKER = " [trimmed]"
+    remaining_budget = max_chars
+    remaining_count = len(sections)
+    result_parts: list[str] = []
+
+    for section in sections:
+        per_section = remaining_budget // remaining_count
+        if len(section) <= per_section:
+            result_parts.append(section)
+            remaining_budget -= len(section)
+        else:
+            cut = max(0, per_section - len(_TRIM_MARKER))
+            trimmed = section[:cut] + _TRIM_MARKER
+            result_parts.append(trimmed)
+            remaining_budget = max(0, remaining_budget - len(trimmed))
+        remaining_count -= 1
+
+    output = "\n\n".join(result_parts)
+    return output[:max_chars]
+
+
 # Serialises the debug-confirmation prompt so a reviewer panel's concurrent
 # workers never show more than one prompt on the harness's terminal at once.
 _CONFIRM_LOCK = threading.Lock()
@@ -431,9 +499,10 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     dissenting = [(i, v, fb) for i, (v, fb) in enumerate(zip(verdicts, feedbacks))
                   if not v.passed]
     if panel_size == 1:
-        return False, (dissenting[0][2] or "")[-max_chars:], verdicts
+        fb = dissenting[0][2] or ""
+        unmet = [f for f in parse_findings(fb) if not f.met]
+        if not unmet:
+            # No parseable findings: preserve today's tail-slice behaviour.
+            return False, fb[-max_chars:], verdicts
 
-    aggregated = "\n\n".join(
-        f"### Reviewer {i + 1} ({v.lens})\n{fb or ''}" for i, v, fb in dissenting
-    )
-    return False, aggregated[-max_chars:], verdicts
+    return False, _aggregate_dissenting_feedback(dissenting, max_chars), verdicts

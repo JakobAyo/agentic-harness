@@ -699,6 +699,92 @@ class DebugConfirmPromptTests(unittest.TestCase):
         self.assertTrue(all(v.passed for v in verdicts))
 
 
+class ReviewFeedbackAggregationTests(unittest.TestCase):
+    """S-023: criterion-grouped, deduplicated, budget-capped feedback aggregation."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def _run(self, verdicts, panel_size, max_chars=8000):
+        with patch("harness_core.agent.run_capped",
+                   side_effect=_fake_run_capped_for(verdicts)):
+            return review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=panel_size, max_chars=max_chars,
+            )
+
+    def test_over_budget_panel_keeps_every_unmet_criterion(self):
+        long_note = "x" * 200
+        r1 = (
+            f"FINDING: AC-1 | UNMET | file.py:1 | {long_note}\n"
+            f"FINDING: AC-2 | MET | file.py:2 | ok\n"
+            "VERDICT: FAIL"
+        )
+        r2 = (
+            f"FINDING: AC-1 | MET | file.py:1 | ok\n"
+            f"FINDING: AC-2 | UNMET | file.py:2 | {long_note}\n"
+            "VERDICT: FAIL"
+        )
+        r3 = (
+            f"FINDING: AC-1 | MET | file.py:1 | ok\n"
+            f"FINDING: AC-2 | MET | file.py:2 | ok\n"
+            f"FINDING: AC-3 | UNMET | file.py:3 | {long_note}\n"
+            "VERDICT: FAIL"
+        )
+        ok, feedback, _ = self._run(
+            [(True, r1), (True, r2), (True, r3)],
+            panel_size=3, max_chars=500,
+        )
+        self.assertFalse(ok)
+        self.assertIn("AC-1", feedback)
+        self.assertIn("AC-2", feedback)
+        self.assertIn("AC-3", feedback)
+
+    def test_same_criterion_same_evidence_reported_once(self):
+        r1 = "FINDING: AC-1 | UNMET | file.py:10 | missing check\nVERDICT: FAIL"
+        r2 = "FINDING: AC-1 | UNMET | file.py:10 | missing check\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, r1), (True, r2)], panel_size=2)
+        self.assertFalse(ok)
+        self.assertEqual(feedback.count("missing check"), 1)
+
+    def test_same_criterion_different_evidence_both_kept(self):
+        r1 = "FINDING: AC-1 | UNMET | file.py:10 | missing null check\nVERDICT: FAIL"
+        r2 = "FINDING: AC-1 | UNMET | review.py:5 | wrong logic\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, r1), (True, r2)], panel_size=2)
+        self.assertFalse(ok)
+        self.assertIn("missing null check", feedback)
+        self.assertIn("wrong logic", feedback)
+
+    def test_panel_with_prose_only_reviewer_includes_prose(self):
+        r1 = "FINDING: AC-1 | UNMET | file.py:1 | missing\nVERDICT: FAIL"
+        r2 = "No findings, just prose about why it fails.\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, r1), (True, r2)], panel_size=2)
+        self.assertFalse(ok)
+        self.assertIn("AC-1", feedback)
+        self.assertIn("just prose about why it fails", feedback)
+
+    def test_max_chars_never_exceeded(self):
+        long_note = "y" * 1000
+        r1 = f"FINDING: AC-1 | UNMET | file.py:1 | {long_note}\nVERDICT: FAIL"
+        r2 = f"FINDING: AC-2 | UNMET | file.py:2 | {long_note}\nVERDICT: FAIL"
+        r3 = f"FINDING: AC-3 | UNMET | file.py:3 | {long_note}\nVERDICT: FAIL"
+        _, feedback, _ = self._run(
+            [(True, r1), (True, r2), (True, r3)],
+            panel_size=3, max_chars=300,
+        )
+        self.assertLessEqual(len(feedback), 300)
+
+    def test_single_reviewer_no_findings_preserves_tail_slice(self):
+        long_text = "a" * 100 + "\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, long_text)], panel_size=1, max_chars=20)
+        self.assertFalse(ok)
+        self.assertLessEqual(len(feedback), 20)
+        self.assertTrue(long_text.endswith(feedback))
+
+
 class InvokeAgentStageTests(unittest.TestCase):
     """Spec S-005: the acceptance reviewer's invoke_agent call is tagged with
     stage="acceptance" for telemetry."""
