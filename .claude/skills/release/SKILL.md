@@ -21,6 +21,7 @@ indistinguishable from the hand-made `v0.1.4` / `v0.2.0` releases.
 Do **not** invoke for:
 - A single regular commit — just commit it. Use the `git-committer` agent or plain `git commit`.
 - Editing `CHANGELOG.md` prose without cutting a version.
+- Marking `develop` with a pre-release version for telemetry, without releasing anything — that is the `dev-version` skill.
 
 ## Inputs
 
@@ -38,7 +39,7 @@ Confirm these before touching anything (batch into one `AskUserQuestion` if uncl
    ```
    This prints current `__version__`, the latest tag, and every commit since that tag.
 
-2. **Choose the version (SemVer).** Read the commits-since-last-tag from step 1 and apply [SemVer](https://semver.org):
+2. **Choose the version (SemVer).** Read the commits-since-last-tag from step 1 and apply [SemVer](https://semver.org). If `__version__` is a `X.Y.Z.devN` pre-release marker (set by the `dev-version` skill while develop was being tested), `X.Y.Z` is the version that was planned — sanity-check it against the commits rather than adopting it blindly. Then:
    - any `feat` commit → **minor** bump (`0.1.4` → `0.2.0`)
    - only `fix` / `docs` / `chore` → **patch** bump (`0.2.0` → `0.2.1`)
    - a breaking change → **major** bump
@@ -48,6 +49,7 @@ Confirm these before touching anything (batch into one `AskUserQuestion` if uncl
    ```bash
    python3 .claude/skills/release/scripts/prepare_release.py --bump X.Y.Z
    ```
+   `--bump` only accepts plain `X.Y.Z`, so this also clears any `.devN` marker.
 
 4. **Update `CHANGELOG.md`.** Follow the existing Keep a Changelog format exactly:
    - Insert a new `## [X.Y.Z] - YYYY-MM-DD` section **above** the previous version. Use today's date (check the environment's current date; do not guess).
@@ -141,4 +143,5 @@ Result: `v0.3.0` annotated tag on `main`, version and changelog in sync, nothing
 
 ## References
 
-- `scripts/prepare_release.py` — `--status` (current version, last tag, commits since), `--bump X.Y.Z` (edit `__version__`), `--check vX.Y.Z` (verify tag matches `__version__`).
+- `scripts/prepare_release.py` — `--status` (current version, last tag, commits since), `--bump X.Y.Z` (edit `__version__`), `--check vX.Y.Z` (verify tag matches `__version__`), `--bump-dev X.Y.Z.devN` (the `dev-version` skill's between-releases marker).
+- `.claude/skills/dev-version/SKILL.md` — the pre-release marker carried on `develop` between releases.
