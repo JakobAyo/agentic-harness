@@ -455,19 +455,24 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     """Run the acceptance reviewer(s). Returns (met, feedback, verdicts).
 
     With ``panel_size`` 1 (the default), this runs exactly one reviewer, same
-    as before. With a larger panel, the first reviewer (correctness lens) runs
-    alone; the remaining reviewers run only when the first returns FAIL (or
-    errors / emits no usable verdict). The overall verdict is PASS only when a
-    majority of the reviewers that ran return PASS, so a lone dissenting first
-    reviewer can still be overruled by the rest of the panel.
+    as before. With a larger panel, every reviewer runs, concurrently, each
+    steered toward a distinct lens (see LENSES). The overall verdict is PASS
+    only when a majority of them return PASS.
+
+    Every reviewer runs on every attempt, including the attempt that is about
+    to be committed. Escalating to the rest of the panel only after a first
+    FAIL costs less, but it means the panel only ever reads attempts that are
+    being thrown away: an attempt the correctness lens passes is committed
+    without the test-quality or scope lens ever seeing it. Rejecting cheaply is
+    safe -- a wrong rejection costs one retry -- but accepting cheaply is not,
+    because a wrong acceptance is a commit.
 
     ``met`` is (True, None) when the panel passes, else (False, feedback) where
     feedback aggregates the dissenting (FAIL) reviewers' findings, truncated to
     the same budget used for gate failures, ready to feed back to the coder.
 
-    ``verdicts`` is one :class:`ReviewerVerdict` per reviewer that actually
-    ran, in panel order. Reviewers that were never invoked (because the first
-    reviewer passed) appear nowhere in this list and are not reported as passing.
+    ``verdicts`` is one :class:`ReviewerVerdict` per reviewer, in panel order,
+    carrying that reviewer's lens label, PASS/FAIL and log path.
     """
     panel_size = max(1, panel_size)
 
@@ -498,22 +503,12 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
         ]
         feedbacks: list[str | None] = [fb]
     else:
-        # Phase 1: run reviewer 0 first.  LENSES[0] is the correctness lens,
-        # chosen deliberately as the first-pass gate (see LENSES ordering).
-        first_ok, first_fb, first_lens, first_rlog, first_verdict = _task(0)
-        first_rv = ReviewerVerdict(lens=first_lens, passed=first_ok,
-                                   log_path=first_rlog, verdict=first_verdict)
-        if first_ok:
-            # Fast path: first reviewer passed; remaining reviewers are not invoked.
-            return True, None, [first_rv]
-
-        # Phase 2: first reviewer failed (or errored / emitted no usable verdict).
-        # Run the remaining reviewers concurrently; their combined vote, together
-        # with reviewer 0's FAIL, decides the final majority verdict.
-        with ThreadPoolExecutor(max_workers=panel_size - 1) as executor:
-            futures = [executor.submit(_task, i) for i in range(1, panel_size)]
-        verdicts = [first_rv]
-        feedbacks = [first_fb]
+        # Every reviewer runs, on every attempt -- see the note in the docstring
+        # on why the accept path must not be the cheap one.
+        with ThreadPoolExecutor(max_workers=panel_size) as executor:
+            futures = [executor.submit(_task, i) for i in range(panel_size)]
+        verdicts = []
+        feedbacks = []
         # Collect in submission order so verdicts[i] always belongs to reviewer i.
         for fut in futures:
             ok2, fb2, lens2, rlog2, verdict2 = fut.result()

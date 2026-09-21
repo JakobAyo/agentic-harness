@@ -380,8 +380,7 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIsNone(feedback)
 
     def test_majority_fail_aggregates_every_dissenting_reviewer(self):
-        # First reviewer (correctness) fails, triggering escalation; all three
-        # reviewers dissent, so all three feedback texts must appear.
+        # All three reviewers dissent, so all three feedback texts must appear.
         ok, feedback, _ = self._run([
             (True, "unique-fail-C\nVERDICT: FAIL"),
             (True, "unique-fail-A\nVERDICT: FAIL"),
@@ -393,7 +392,7 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIn("unique-fail-C", feedback)
 
     def test_tie_resolves_to_fail(self):
-        # First reviewer (correctness) fails to trigger escalation; 1/2 pass = tie = FAIL.
+        # 1 of 2 reviewers passes = tie = FAIL.
         ok, _, _ = self._run([
             (True, "missing X\nVERDICT: FAIL"),
             (True, "all good\nVERDICT: PASS"),
@@ -412,8 +411,13 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIn("reviewer agent itself errored", feedback)
 
 
-class EscalationTests(unittest.TestCase):
-    """S-025: two-phase panel execution — escalate to the full panel only on FAIL."""
+class FullPanelTests(unittest.TestCase):
+    """Every panel reviewer runs on every attempt, including one about to ship.
+
+    Supersedes the S-025 escalation ladder, which ran the rest of the panel
+    only after the correctness lens failed — so the only attempts the full
+    panel ever read were attempts that were being thrown away.
+    """
 
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -438,18 +442,32 @@ class EscalationTests(unittest.TestCase):
             )
         return result, call_count
 
-    def test_first_reviewer_pass_no_others_run(self):
-        # Correctness (index 0) passes → fast path; test_quality and scope never invoked.
+    def test_correctness_pass_still_runs_the_rest_of_the_panel(self):
+        # The accept path is the expensive one: correctness passing does not
+        # commit the attempt without test_quality and scope reading it too.
         (ok, feedback, verdicts), calls = self._run_counting([
             (True, "all good\nVERDICT: PASS"),   # correctness
-            (True, "VERDICT: FAIL"),               # test_quality (must not run)
-            (True, "VERDICT: FAIL"),               # scope (must not run)
+            (True, "bad tests\nVERDICT: FAIL"),  # test_quality
+            (True, "creep\nVERDICT: FAIL"),      # scope
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("bad tests", feedback)
+        self.assertIn("creep", feedback)
+        self.assertEqual(calls, 3)
+        self.assertEqual([v.lens for v in verdicts],
+                         ["correctness", "test quality", "scope"])
+
+    def test_unanimous_pass_reports_every_reviewer(self):
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "ok\nVERDICT: PASS"),
+            (True, "ok\nVERDICT: PASS"),
+            (True, "ok\nVERDICT: PASS"),
         ], panel_size=3)
         self.assertTrue(ok)
         self.assertIsNone(feedback)
-        self.assertEqual(len(verdicts), 1)
-        self.assertEqual(verdicts[0].lens, "correctness")
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 3)
+        self.assertEqual(len(verdicts), 3)
+        self.assertTrue(all(v.passed for v in verdicts))
 
     def test_first_reviewer_fails_panel_overrules(self):
         # Correctness fails, but test_quality and scope both pass → 2/3 = majority PASS.
@@ -477,8 +495,8 @@ class EscalationTests(unittest.TestCase):
         self.assertIn("fail-C", feedback)
         self.assertEqual(calls, 3)
 
-    def test_first_reviewer_errors_triggers_escalation(self):
-        # A reviewer that errors has ok=False → treated as FAIL → escalation happens.
+    def test_first_reviewer_errors_rest_of_panel_still_runs(self):
+        # A reviewer that errors has ok=False → treated as FAIL in the tally.
         (ok, feedback, verdicts), calls = self._run_counting([
             (False, "boom"),                    # correctness errors → FAIL
             (True, "ok\nVERDICT: PASS"),        # test_quality
@@ -489,7 +507,7 @@ class EscalationTests(unittest.TestCase):
         self.assertFalse(verdicts[0].passed)
 
     def test_panel_size_1_unchanged(self):
-        # Single-reviewer path is unaffected by two-phase logic.
+        # Single-reviewer path is unaffected.
         (ok, feedback, verdicts), calls = self._run_counting(
             [(True, "missing X\nVERDICT: FAIL")], panel_size=1
         )
@@ -518,7 +536,6 @@ class ReviewPanelVerdictTests(unittest.TestCase):
             )
 
     def test_panel_verdicts_label_each_lens_and_its_pass_fail(self):
-        # First reviewer (correctness) fails to trigger escalation so all three run.
         _, _, verdicts = self._run([
             (True, "fail\nVERDICT: FAIL"),
             (True, "bad\nVERDICT: FAIL"),
@@ -543,8 +560,7 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertEqual(verdicts[0].log_path, self.log_path)
 
     def test_verdict_field_carries_the_raw_three_state_result(self):
-        # First reviewer fails to trigger escalation; all three carry their
-        # parsed verdict (True/False) through.
+        # All three carry their parsed verdict (True/False) through.
         _, _, verdicts = self._run([
             (True, "fail\nVERDICT: FAIL"),
             (True, "bad\nVERDICT: FAIL"),
@@ -574,9 +590,8 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def test_panel_runs_concurrently(self):
-        """After the first reviewer fails, the remaining reviewers run concurrently.
-        A 2-way barrier between reviewers 1 and 2 would deadlock under sequential
-        execution but completes when they run in parallel."""
+        """A panel's reviewers run concurrently. A 2-way barrier between reviewers 1
+        and 2 would deadlock under sequential execution but completes in parallel."""
         import threading
 
         barrier = threading.Barrier(2, timeout=5)
@@ -588,7 +603,7 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                     prompt = cmd[j + 1]
                     break
             if "correctness" in prompt:
-                # First reviewer fails to trigger escalation.
+                # Correctness dissents; the panel still overrules it 2-1 here.
                 return 0, json.dumps({"result": "VERDICT: FAIL", "is_error": False}), "", False
             # Remaining reviewers must reach the barrier simultaneously.
             barrier.wait()
@@ -604,8 +619,8 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
         self.assertEqual(len(verdicts), 3)
 
     def test_panel_verdicts_stay_in_panel_order_when_reviewers_finish_out_of_order(self):
-        """Scope (r2) finishes before test_quality (r1) during escalation;
-        verdicts must still be returned in panel order [r0, r1, r2]."""
+        """Scope (r2) finishes before test_quality (r1); verdicts must still be
+        returned in panel order [r0, r1, r2]."""
         import threading
 
         r2_done = threading.Event()
@@ -617,7 +632,7 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                     prompt = cmd[j + 1]
                     break
             if "correctness" in prompt:
-                # r0 fails immediately to trigger escalation.
+                # r0 finishes immediately.
                 return (0, json.dumps({"result": "r0-fail\nVERDICT: FAIL",
                                        "is_error": False}), "", False)
             elif "test quality" in prompt:

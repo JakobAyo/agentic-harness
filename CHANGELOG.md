@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Every panel reviewer now runs on every attempt**, including the attempt
+  that is about to be committed. The panel previously escalated: the
+  correctness lens ran alone and the rest ran only after it returned FAIL. Any
+  attempt the panel read was therefore an attempt already headed for a retry,
+  while an attempt correctness passed was committed without the test-quality or
+  scope lens ever reading it. Telemetry over 21 specs bears this out — 20 of
+  them shipped on a single reviewer's verdict. Rejecting cheaply is safe, since
+  a wrong rejection costs one retry; accepting cheaply is not, since a wrong
+  acceptance is a commit. A `review_panel` of 3 now costs three reviewer calls
+  per attempt rather than one on the accept path.
+
 ## [0.9.0] - 2026-09-08
 
 ### Added
