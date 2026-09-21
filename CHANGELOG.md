@@ -17,6 +17,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a wrong rejection costs one retry; accepting cheaply is not, since a wrong
   acceptance is a commit. A `review_panel` of 3 now costs three reviewer calls
   per attempt rather than one on the accept path.
+- **A review panel now has to be unanimous**, where it previously passed an
+  attempt on a majority PASS. A majority vote is the right way to combine
+  redundant estimates of one quantity, where disagreement is noise. These
+  reviewers are not redundant: each answers a different question, so a scope
+  reviewer reporting no scope creep is no evidence against a correctness
+  reviewer reporting a broken requirement, and outvoting the dissenter discards
+  a finding on the word of reviewers that never examined it. One panel member's
+  FAIL now fails the attempt and its findings reach the coder. Ties, and
+  therefore the advice to prefer an odd `review_panel`, no longer exist.
 
 ## [0.9.0] - 2026-09-08
 

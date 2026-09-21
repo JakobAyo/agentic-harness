@@ -345,7 +345,7 @@ class ReviewAccessRoleTests(unittest.TestCase):
         self.assertNotIn(driver.permission_modes["write"], cmd)
 
 
-class ReviewPanelMajorityTests(unittest.TestCase):
+class ReviewPanelUnanimityTests(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmpdir.cleanup)
@@ -370,16 +370,18 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("missing X", feedback)
 
-    def test_majority_pass_wins_over_one_dissenter(self):
+    def test_one_dissenter_fails_the_attempt(self):
+        # The lenses answer different questions, so two PASSes are no evidence
+        # against the third reviewer's finding: it is not outvoted.
         ok, feedback, _ = self._run([
             (True, "all good\nVERDICT: PASS"),
             (True, "fine\nVERDICT: PASS"),
             (True, "unique-fail-A\nVERDICT: FAIL"),
         ], panel_size=3)
-        self.assertTrue(ok)
-        self.assertIsNone(feedback)
+        self.assertFalse(ok)
+        self.assertIn("unique-fail-A", feedback)
 
-    def test_majority_fail_aggregates_every_dissenting_reviewer(self):
+    def test_every_dissenting_reviewer_is_aggregated(self):
         # All three reviewers dissent, so all three feedback texts must appear.
         ok, feedback, _ = self._run([
             (True, "unique-fail-C\nVERDICT: FAIL"),
@@ -391,8 +393,7 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIn("unique-fail-B", feedback)
         self.assertIn("unique-fail-C", feedback)
 
-    def test_tie_resolves_to_fail(self):
-        # 1 of 2 reviewers passes = tie = FAIL.
+    def test_one_of_two_passing_resolves_to_fail(self):
         ok, _, _ = self._run([
             (True, "missing X\nVERDICT: FAIL"),
             (True, "all good\nVERDICT: PASS"),
@@ -469,15 +470,16 @@ class FullPanelTests(unittest.TestCase):
         self.assertEqual(len(verdicts), 3)
         self.assertTrue(all(v.passed for v in verdicts))
 
-    def test_first_reviewer_fails_panel_overrules(self):
-        # Correctness fails, but test_quality and scope both pass → 2/3 = majority PASS.
+    def test_lone_correctness_fail_is_not_outvoted(self):
+        # Correctness fails while test_quality and scope pass: the attempt fails
+        # and the correctness finding reaches the coder.
         (ok, feedback, verdicts), calls = self._run_counting([
             (True, "lone fail\nVERDICT: FAIL"),   # correctness
             (True, "ok\nVERDICT: PASS"),           # test_quality
             (True, "ok\nVERDICT: PASS"),           # scope
         ], panel_size=3)
-        self.assertTrue(ok)
-        self.assertIsNone(feedback)
+        self.assertFalse(ok)
+        self.assertIn("lone fail", feedback)
         self.assertEqual(len(verdicts), 3)
         self.assertEqual(calls, 3)
         self.assertEqual([v.passed for v in verdicts], [False, True, True])
@@ -502,7 +504,7 @@ class FullPanelTests(unittest.TestCase):
             (True, "ok\nVERDICT: PASS"),        # test_quality
             (True, "ok\nVERDICT: PASS"),        # scope
         ], panel_size=3)
-        self.assertTrue(ok)  # 2/3 pass → majority PASS
+        self.assertFalse(ok)  # an errored reviewer is a dissenter, not a loser
         self.assertEqual(calls, 3)
         self.assertFalse(verdicts[0].passed)
 
@@ -603,7 +605,6 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                     prompt = cmd[j + 1]
                     break
             if "correctness" in prompt:
-                # Correctness dissents; the panel still overrules it 2-1 here.
                 return 0, json.dumps({"result": "VERDICT: FAIL", "is_error": False}), "", False
             # Remaining reviewers must reach the barrier simultaneously.
             barrier.wait()
@@ -615,7 +616,7 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                 "claude", ClaudeDriver(), self.log_path,
                 panel_size=3,
             )
-        self.assertTrue(ok)   # 2/3 pass → majority PASS
+        self.assertFalse(ok)  # correctness dissents → FAIL
         self.assertEqual(len(verdicts), 3)
 
     def test_panel_verdicts_stay_in_panel_order_when_reviewers_finish_out_of_order(self):
@@ -789,17 +790,14 @@ class DebugConfirmPromptTests(unittest.TestCase):
         """Prompts for a panel's no-verdict reviewers must be serialised (never
         more than one input() call in flight) and each must name its lens.
 
-        With two-phase execution: reviewer 0 runs first, gets no-verdict, and
-        is prompted.  Its prompt is answered "n" (FAIL) to trigger escalation;
-        reviewers 1 and 2 then run concurrently, each gets a no-verdict prompt
-        (answered "y"), and those prompts must not interleave.
+All three reviewers run concurrently, each gets a no-verdict prompt,
+        and those prompts must not interleave.
         """
         lock = threading.Lock()
         in_flight = 0
         overlapped = False
         prompts: list[str] = []
-        # First prompt (reviewer 0): answer "n" to force escalation.
-        # Next two prompts (reviewers 1 and 2): answer "y" to confirm pass.
+        # One reviewer is answered "n" (FAIL), the other two "y" (PASS).
         answers = iter(["n", "y", "y"])
 
         def fake_input(prompt):
@@ -822,9 +820,9 @@ class DebugConfirmPromptTests(unittest.TestCase):
         self.assertEqual(len(prompts), 3)
         for lens_label in ("correctness", "test quality", "scope"):
             self.assertTrue(any(lens_label in p for p in prompts))
-        # reviewer 0 FAIL (developer said "n"), reviewers 1+2 PASS ("y") → 2/3 majority PASS.
-        self.assertTrue(ok)
-        self.assertEqual([v.passed for v in verdicts], [False, True, True])
+        # One reviewer FAIL ("n"), two PASS ("y") → not unanimous → FAIL.
+        self.assertFalse(ok)
+        self.assertEqual(sorted(v.passed for v in verdicts), [False, True, True])
 
 
 class ReviewFeedbackAggregationTests(unittest.TestCase):

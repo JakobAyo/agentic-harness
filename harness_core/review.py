@@ -457,7 +457,7 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     With ``panel_size`` 1 (the default), this runs exactly one reviewer, same
     as before. With a larger panel, every reviewer runs, concurrently, each
     steered toward a distinct lens (see LENSES). The overall verdict is PASS
-    only when a majority of them return PASS.
+    only when every reviewer returns PASS; a single dissenter fails the attempt.
 
     Every reviewer runs on every attempt, including the attempt that is about
     to be committed. Escalating to the rest of the panel only after a first
@@ -516,8 +516,12 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
                                             log_path=rlog2, verdict=verdict2))
             feedbacks.append(fb2)
 
-    passes = sum(1 for v in verdicts if v.passed)
-    if passes * 2 > len(verdicts):
+    # Unanimity, not a majority. The lenses answer different questions, so they
+    # are not redundant estimates of one quantity that a vote could de-noise: a
+    # scope reviewer reporting no scope creep is no evidence against a
+    # correctness reviewer reporting a broken requirement. Outvoting a dissenter
+    # discards a finding on the word of reviewers that never examined it.
+    if all(v.passed for v in verdicts):
         return True, None, verdicts
 
     dissenting = [(i, v, fb) for i, (v, fb) in enumerate(zip(verdicts, feedbacks))

@@ -458,7 +458,7 @@ Every value below is a *default* that a CLI flag can still override.
 | `HARNESS_MODEL` | `--model` | active driver's default | Model for the acceptance-criteria **review** agent. |
 | `HARNESS_CODING_MODEL` | `--coding-model` | active driver's default | Model used for the **coding** itself. |
 | `HARNESS_REVIEW` | `--no-review` | `1` (on) | Run the review agent after gates pass. Set `0` to skip it. |
-| `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt; verdict is PASS only on a majority PASS. `1` matches the single-reviewer behaviour. A spec's frontmatter `review_panel` overrides this (and the CLI flag) for that spec only — size it to the spec's complexity/risk, and prefer an odd number to avoid ties. |
+| `HARNESS_REVIEW_PANEL` | `--review-panel` | `1` | Number of independent reviewers per attempt, each with its own lens; the attempt passes only when every one of them returns PASS. `1` matches the single-reviewer behaviour. A spec's frontmatter `review_panel` overrides this (and the CLI flag) for that spec only — size it to the spec's complexity/risk. |
 | `HARNESS_STRUCTURE_GATE` | `--no-structure-gate` | `1` (on) | Enforce the spec's `## Files` plan after gates pass (diff + agent adjudication). Set `0` to skip. No-op for specs without a `## Files` section. |
 | `HARNESS_BASELINE_GATES` | `--no-baseline-gates` | `1` (on) | Before a spec's first attempt, on a clean tree, run its gates once to measure pre-existing failures so they never count against this spec. See [Baseline gates](#baseline-gates). Set `0` to restore today's gating exactly. |
 | `HARNESS_MAX_ATTEMPTS` | `--max-attempts` | `5` | Retries per spec before the run halts. |
@@ -497,7 +497,7 @@ are flag-only (no env var).
 | `--model` | active driver's default | Model for the acceptance-criteria review agent. |
 | `--coding-model` | active driver's default | Model used for the coding itself. |
 | `--no-review` | (review on) | Disable the review agent; pass on gates alone. |
-| `--review-panel` | `1` | Independent reviewers per attempt; PASS only on a majority PASS. `1` = single reviewer. A spec's frontmatter `review_panel` overrides this for that spec only — prefer an odd number to avoid ties. |
+| `--review-panel` | `1` | Independent reviewers per attempt; PASS only when all of them pass. `1` = single reviewer. A spec's frontmatter `review_panel` overrides this for that spec only. |
 | `--no-structure-gate` | (gate on) | Disable the `## Files` structure gate. No-op for specs without a `## Files` section. |
 | `--no-baseline-gates` | (baseline on) | Disable the pre-attempt baseline gate run (`HARNESS_BASELINE_GATES=0`). See [Baseline gates](#baseline-gates). |
 | `--max-attempts` | `5` | Retries per spec before halting. |
