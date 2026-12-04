@@ -66,7 +66,7 @@ Do **not** invoke for:
 
 4. **Run the test suite** — the marker is a code change like any other:
    ```bash
-   python3 -m unittest discover -s tests
+   python3 -m pytest -q
    ```
 
 5. **Commit on `develop`**, version bump alone, nothing else staged:

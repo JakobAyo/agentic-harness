@@ -78,9 +78,12 @@ Confirm these before touching anything (batch into one `AskUserQuestion` if uncl
 
 8. **Test gate — run before tagging.** The suite must be green on `main`:
    ```bash
-   python3 -m unittest discover -s tests
+   python3 -m pytest -q
+   ruff check .
    ```
-   If anything fails, STOP and report — do not tag a red release.
+   Use pytest, not `unittest discover`: only pytest loads `conftest.py`, which
+   keeps the suite from writing into your real telemetry directory. If anything
+   fails, STOP and report — do not tag a red release.
 
 9. **Annotated tag on `main`.** Tags live on `main`, never on `develop`. Match the `vX.Y.Z — summary` message style:
    ```bash
@@ -119,7 +122,7 @@ Actions:
 3. `--bump 0.3.0`; add `## [0.3.0] - <today>` to `CHANGELOG.md` + link ref.
 4. `git commit -m "chore(release): 0.3.0"`.
 5. Merge source → develop → main (`--no-ff`), main merge message `Merge branch 'develop' (v0.3.0)`.
-6. `python3 -m unittest discover -s tests` → all pass.
+6. `python3 -m pytest -q` → all pass.
 7. `git tag -a v0.3.0 -m "v0.3.0 — <summary>"`; `--check v0.3.0` passes.
 
 Result: `v0.3.0` annotated tag on `main`, version and changelog in sync, nothing pushed until the user runs the three `git push` commands.
