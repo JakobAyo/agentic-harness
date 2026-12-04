@@ -4,9 +4,20 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-04
 
 ### Added
+- **Per-criterion review findings.** The acceptance reviewer now reports a
+  `FINDING:` line for each acceptance criterion it judges, and every unmet
+  criterion is kept in the feedback sent to the coder — grouped by
+  criterion, deduplicated across reviewers and budget-capped — instead of
+  being lost to a tail slice of long reviewer output.
+- **Verdict telemetry** now records the unmet criterion IDs and the finding
+  count for each review.
+- The bundled `acceptance-review` skill was rewritten to require cited
+  evidence (exact spec and output quotes) and bounded reading.
+- A `dev-version` maintainer skill marks `develop` with an `X.Y.Z.devN`
+  version so telemetry from unreleased work is distinguishable.
 - **Telemetry opt-out**: `HARNESS_TELEMETRY=0` (or `false`/`off`/`no`) or
   `--no-telemetry` disables local telemetry entirely. The telemetry directory
   is now created owner-only (0700).
@@ -433,6 +444,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.10.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.10.0
 [0.9.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.9.0
 [0.8.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.7.0
