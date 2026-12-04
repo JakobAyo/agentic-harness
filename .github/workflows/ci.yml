@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       # uv provides interpreters setup-python no longer ships on current
       # runners (e.g. Python 3.9 on Ubuntu 26.04).
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
           activate-environment: true
