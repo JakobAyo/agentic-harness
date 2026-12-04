@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-harness"
+dynamic = ["version"]
+description = "Stack-agnostic agentic coding harness that drives a coding agent over a list of specs."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Jakob Ayo" }]
+requires-python = ">=3.8"
+# Stdlib only -- no runtime dependencies.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+harness = "harness_core.cli:main"
+
+[project.urls]
+Repository = "https://github.com/jakobayo/agentic-harness"
+
+[tool.setuptools]
+packages = ["harness_core"]
+
+[tool.setuptools.dynamic]
+# __version__ in harness_core/__init__.py stays the single source of truth.
+version = { attr = "harness_core.__version__" }
+
+[tool.setuptools.package-data]
+harness_core = ["agent_skills/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
