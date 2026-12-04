@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .config import Settings, env_defaults, load_dotenv
+from .config import Settings, env_defaults, find_dotenv, load_dotenv
 from .driver import get_driver
 from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
@@ -31,6 +31,10 @@ def build_parser(defaults: dict) -> argparse.ArgumentParser:
                     "defaults can be set in a .env file and CLI flags override them.")
     ap.add_argument("--version", action="version",
                     version=f"%(prog)s {__version__}")
+    ap.add_argument("--env-file", metavar="PATH",
+                    help="Load HARNESS_* settings from this file only, instead of "
+                         "searching for .env in the current directory and then the "
+                         "harness repo root. Real environment variables still win.")
     ap.add_argument("--specs", default=defaults["specs"],
                     help="Path to a spec .md file or a directory of spec .md files "
                          "(or set HARNESS_SPECS).")
@@ -211,14 +215,36 @@ def cmd_dry_run(specs: list[Spec], state: State, settings: Settings,
     reporter.dry_run(rows)
 
 
-def main() -> int:
-    load_dotenv()
+def _load_env_file(argv: list[str]) -> bool:
+    """Resolve and load the .env file before the real parser is built (its
+    defaults depend on the environment). Honours `--env-file` via a minimal
+    pre-parse; announces the loaded file on stderr. Returns False if an
+    explicit `--env-file` does not exist."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--env-file")
+    known, _ = pre.parse_known_args(argv)
+    explicit = Path(known.env_file).expanduser() if known.env_file else None
+    env_file = find_dotenv(explicit)
+    if env_file is None:
+        return True
+    if not env_file.is_file():
+        print(f"error: --env-file {env_file} does not exist", file=sys.stderr)
+        return False
+    load_dotenv(env_file)
+    print(f"harness: loaded settings from {env_file.resolve()}", file=sys.stderr)
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if not _load_env_file(argv):
+        return 2
     try:
         defaults = env_defaults()
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    args = build_parser(defaults).parse_args()
+    args = build_parser(defaults).parse_args(argv)
 
     if not args.specs:
         print("error: no specs given. Pass --specs or set HARNESS_SPECS in .env.",

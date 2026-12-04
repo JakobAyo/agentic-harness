@@ -5,8 +5,12 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -97,6 +101,82 @@ class BaselineGatesFlagTests(unittest.TestCase):
         settings = self._settings(["--no-baseline-gates"],
                                   env={"HARNESS_BASELINE_GATES": "1"})
         self.assertFalse(settings.baseline_gates_enabled)
+
+
+class EnvFileTests(unittest.TestCase):
+    """`--env-file` picks the only .env file read; the loaded file is
+    announced with one stderr line, and nothing is printed when none is."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        spec_path = self.tmp / "S-1.md"
+        spec_path.write_text("## Goal\n\nx\n", encoding="utf-8")
+        self.spec = Spec(id="S-1", title="x", verify=None, body="",
+                         path=spec_path, content_hash="h")
+
+    def _main(self, argv: list[str], env: dict | None = None):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict("os.environ", env or {}, clear=True), \
+             patch("harness_core.config.Path.cwd", return_value=self.tmp), \
+             patch("harness_core.config.REPO_ROOT", self.tmp / "repo"), \
+             patch("harness_core.cli.load_specs", return_value=[self.spec]), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(argv)
+            environ = dict(os.environ)
+        return code, out.getvalue(), err.getvalue(), environ
+
+    def test_env_file_is_loaded_filtered_and_announced(self):
+        env_file = self.tmp / "custom.env"
+        env_file.write_text(f"HARNESS_SPECS={self.tmp}\nSECRET_TOKEN=abc\n",
+                            encoding="utf-8")
+        code, out, err, environ = self._main(
+            ["--env-file", str(env_file), "--project-dir", str(self.project), "--list"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(err, f"harness: loaded settings from {env_file.resolve()}\n")
+        self.assertNotIn("harness: loaded", out)
+        self.assertEqual(environ.get("HARNESS_SPECS"), str(self.tmp))
+        self.assertNotIn("SECRET_TOKEN", environ)
+
+    def test_env_file_replaces_the_cwd_dotenv(self):
+        (self.tmp / ".env").write_text("HARNESS_MODEL=from-cwd\n", encoding="utf-8")
+        env_file = self.tmp / "custom.env"
+        env_file.write_text("HARNESS_STACK=go\n", encoding="utf-8")
+        code, _, err, environ = self._main(
+            ["--env-file", str(env_file), "--specs", str(self.tmp),
+             "--project-dir", str(self.project), "--list"])
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("HARNESS_MODEL", environ)
+        self.assertEqual(environ.get("HARNESS_STACK"), "go")
+        self.assertIn(str(env_file.resolve()), err)
+
+    def test_cwd_dotenv_is_announced(self):
+        (self.tmp / ".env").write_text("HARNESS_MODEL=m\n", encoding="utf-8")
+        code, _, err, _ = self._main(
+            ["--specs", str(self.tmp), "--project-dir", str(self.project), "--list"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(err, f"harness: loaded settings from {self.tmp / '.env'}\n")
+
+    def test_no_env_file_prints_nothing_to_stderr(self):
+        code, _, err, _ = self._main(
+            ["--specs", str(self.tmp), "--project-dir", str(self.project), "--list"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+
+    def test_missing_env_file_is_an_error(self):
+        code, _, err, _ = self._main(
+            ["--env-file", str(self.tmp / "missing.env"), "--specs", str(self.tmp),
+             "--project-dir", str(self.project), "--list"])
+
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
 
 
 if __name__ == "__main__":

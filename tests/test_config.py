@@ -6,10 +6,14 @@ Run with:  python -m unittest discover -s tests
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from harness_core.config import env_defaults
+from harness_core import config
+from harness_core.config import env_defaults, load_dotenv
 from harness_core.driver import get_driver
 
 
@@ -178,6 +182,71 @@ class UnknownDriverTests(unittest.TestCase):
                 env_defaults()
 
         self.assertIn("bogus", str(ctx.exception))
+
+
+class LoadDotenvTests(unittest.TestCase):
+    """`.env` loading only ever exports `HARNESS_*` keys (plus `TERMINAL`),
+    and the real environment always wins over the file."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def _write(self, name: str, text: str) -> Path:
+        path = self.tmp / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_only_harness_keys_and_terminal_are_loaded(self):
+        env_file = self._write(".env", (
+            "HARNESS_MODEL=opus\n"
+            "export HARNESS_STACK='python'\n"
+            "TERMINAL=alacritty\n"
+            "OPENAI_API_KEY=sk-secret\n"
+            "DATABASE_URL=postgres://x\n"
+            "PATH=/evil\n"))
+        with patch.dict("os.environ", {"PATH": "/usr/bin"}, clear=True):
+            found = load_dotenv(env_file)
+            self.assertEqual(os.environ.get("HARNESS_MODEL"), "opus")
+            self.assertEqual(os.environ.get("HARNESS_STACK"), "python")
+            self.assertEqual(os.environ.get("TERMINAL"), "alacritty")
+            self.assertNotIn("OPENAI_API_KEY", os.environ)
+            self.assertNotIn("DATABASE_URL", os.environ)
+            self.assertEqual(os.environ["PATH"], "/usr/bin")
+
+        self.assertEqual(found, {"HARNESS_MODEL": "opus", "HARNESS_STACK": "python",
+                                 "TERMINAL": "alacritty"})
+
+    def test_real_environment_wins_over_the_file(self):
+        env_file = self._write(".env", "HARNESS_MODEL=from-file\n")
+        with patch.dict("os.environ", {"HARNESS_MODEL": "from-shell"}, clear=True):
+            load_dotenv(env_file)
+            self.assertEqual(os.environ["HARNESS_MODEL"], "from-shell")
+
+    def test_explicit_missing_path_loads_nothing(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(load_dotenv(self.tmp / "nope.env"), {})
+            self.assertEqual(dict(os.environ), {})
+
+    def test_explicit_path_skips_the_cwd_lookup(self):
+        self._write(".env", "HARNESS_MODEL=from-cwd\n")
+        other = self._write("other.env", "HARNESS_STACK=go\n")
+        with patch.dict("os.environ", {}, clear=True), \
+             patch("harness_core.config.Path.cwd", return_value=self.tmp):
+            load_dotenv(other)
+            self.assertNotIn("HARNESS_MODEL", os.environ)
+            self.assertEqual(os.environ["HARNESS_STACK"], "go")
+
+    def test_cwd_env_is_preferred_over_the_repo_root(self):
+        cwd_env = self._write(".env", "HARNESS_MODEL=from-cwd\n")
+        with patch("harness_core.config.Path.cwd", return_value=self.tmp):
+            self.assertEqual(config.find_dotenv(), cwd_env)
+
+    def test_no_env_file_anywhere_returns_none(self):
+        with patch("harness_core.config.Path.cwd", return_value=self.tmp), \
+             patch.object(config, "REPO_ROOT", self.tmp / "repo"):
+            self.assertIsNone(config.find_dotenv())
 
 
 if __name__ == "__main__":
