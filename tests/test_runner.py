@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from harness_core import runner, telemetry
@@ -604,7 +605,7 @@ class CommitOutcomeTests(unittest.TestCase):
 
     def _fake_git_commit(self, project_dir, message, spec_id, model="model",
                          bin="claude", driver=None, log_path=None, timeout=60,
-                         debug=False, terminal=None):
+                         debug=False, terminal=None, exclude_paths=None):
         _run_git(project_dir, "add", "-A")
         _run_git(project_dir, "commit", "-q", "-m", message)
         return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
@@ -766,7 +767,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
 
     def _fake_git_commit(self, project_dir, message, spec_id, model="model",
                          bin="claude", driver=None, log_path=None, timeout=60,
-                         debug=False, terminal=None):
+                         debug=False, terminal=None, exclude_paths=None):
         _run_git(project_dir, "add", "-A")
         _run_git(project_dir, "commit", "-q", "-m", message)
         return _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
@@ -849,7 +850,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", return_value=(0, "ok")), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
-                 patch.object(runner, "switch_branch") as switch_mock:
+                 patch.object(runner, "checkout_branch", return_value=None) as switch_mock:
                 exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 0)
@@ -893,7 +894,7 @@ class FeatureBranchGroupingTests(unittest.TestCase):
             with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent), \
                  patch.object(runner, "run_command", side_effect=fake_run_command), \
                  patch.object(runner, "git_commit", side_effect=self._fake_git_commit), \
-                 patch.object(runner, "switch_branch") as switch_mock:
+                 patch.object(runner, "checkout_branch", return_value=None) as switch_mock:
                 exit_code = runner.run_specs(specs, state, settings, reporter)
 
             self.assertEqual(exit_code, 1)
@@ -908,11 +909,86 @@ class FeatureBranchGroupingTests(unittest.TestCase):
 
             # Only entering feature/a switched branches (base, then
             # feature/a); feature/b, the next group scheduled after the
-            # halted spec, was never named in a switch_branch call.
+            # halted spec, was never named in a checkout_branch call.
             switched_branches = [call.args[1] for call in switch_mock.call_args_list]
             self.assertEqual(switched_branches.count("feature/a"), 1)
             self.assertNotIn("feature/b", switched_branches)
             self.assertEqual(switch_mock.call_count, 2)
+
+    def test_run_halts_when_the_feature_branch_checkout_fails(self):
+        # A failed checkout must not let the spec run (and commit) on the
+        # base branch: the run halts before the spec is processed.
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = _init_repo(project_dir)
+            base_head = _run_git(project_dir, "rev-parse", "HEAD").stdout.strip()
+
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
+                     branch="feature/a"),
+            ]
+
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            def failing_checkout(proj, branch, base=None):
+                return None if branch == base_branch else "git checkout of 'feature/a' failed: boom"
+
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent) as agent_mock, \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit) as commit_mock, \
+                 patch.object(runner, "checkout_branch", side_effect=failing_checkout):
+                exit_code = runner.run_specs(specs, state, settings, reporter)
+
+            self.assertEqual(exit_code, 1)
+            agent_mock.assert_not_called()
+            commit_mock.assert_not_called()
+            reporter.run_halted.assert_called_once_with("S-1")
+            warning = reporter.warn.call_args.args[0]
+            self.assertIn("could not switch to branch 'feature/a'", warning)
+            self.assertIn("boom", warning)
+            self.assertEqual(current_branch(project_dir), base_branch)
+            self.assertEqual(
+                _run_git(project_dir, "rev-parse", "HEAD").stdout.strip(), base_head)
+
+    def test_real_checkout_failure_halts_the_run(self):
+        # End-to-end with real git: an untracked file that the feature branch
+        # tracks with different content blocks `git checkout`.
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp) / "project"
+            project_dir.mkdir()
+            state_dir = Path(tmp) / "state"
+            base_branch = _init_repo(project_dir)
+            _run_git(project_dir, "checkout", "-q", "-b", "feature/a")
+            (project_dir / "clash.txt").write_text("branch\n", encoding="utf-8")
+            _run_git(project_dir, "add", "clash.txt")
+            _run_git(project_dir, "commit", "-q", "-m", "clash")
+            _run_git(project_dir, "checkout", "-q", base_branch)
+            (project_dir / "clash.txt").write_text("local\n", encoding="utf-8")
+
+            specs = [
+                Spec(id="S-1", title="A1", verify=None, body="",
+                     path=project_dir / "S-1.md", content_hash="h1",
+                     branch="feature/a"),
+            ]
+            settings = self._make_settings(project_dir, state_dir)
+            state = State.load(settings.state_path)
+            reporter = MagicMock()
+
+            with patch.object(runner, "invoke_agent", side_effect=self._fake_invoke_agent) as agent_mock, \
+                 patch.object(runner, "run_command", return_value=(0, "ok")), \
+                 patch.object(runner, "git_commit", side_effect=self._fake_git_commit):
+                exit_code = runner.run_specs(specs, state, settings, reporter)
+
+            self.assertEqual(exit_code, 1)
+            agent_mock.assert_not_called()
+            self.assertEqual(current_branch(project_dir), base_branch)
+            self.assertIn("git checkout of 'feature/a' failed",
+                          reporter.warn.call_args.args[0])
 
     def test_run_halts_when_a_feature_merge_back_fails(self):
         # A failed merge is fatal: later features fork from base, so a base
@@ -986,7 +1062,7 @@ class FeatureCompletionDocsTests(unittest.TestCase):
 
     def _fake_git_commit(self, project_dir, message, spec_id, model="model",
                          bin="claude", driver=None, log_path=None, timeout=60,
-                         debug=False, terminal=None):
+                         debug=False, terminal=None, exclude_paths=None):
         _run_git(project_dir, "add", "-A")
         r = _run_git(project_dir, "commit", "-q", "-m", message)
         if r.returncode != 0:
@@ -2392,3 +2468,27 @@ class SpecBundleFinalisationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StateExclusionTests(unittest.TestCase):
+    """The commit step is told to keep the harness state dir out of git."""
+
+    def _settings(self, project_dir: Path, state_dir: Path):
+        return SimpleNamespace(project_dir=project_dir, state_dir=state_dir)
+
+    def test_state_dir_inside_project_is_excluded_by_relative_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            self.assertEqual(
+                runner._state_exclusions(self._settings(project, project / ".harness")),
+                [".harness"])
+            self.assertEqual(
+                runner._state_exclusions(self._settings(project, project / "build" / "st")),
+                ["build/st"])
+
+    def test_state_dir_outside_project_adds_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "p"
+            self.assertEqual(
+                runner._state_exclusions(self._settings(project, Path(tmp) / "state")), [])
+            self.assertEqual(runner._state_exclusions(self._settings(project, project)), [])
