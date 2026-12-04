@@ -8,8 +8,11 @@ Inside that root, each project gets its own subdirectory keyed by a stable
 object per line to that run's `events.jsonl` -- this module only builds the
 sink: location resolution, the slug, the run id, and best-effort writing.
 
-Telemetry is local-only and always on for now (no upload, no consent flag --
-see the project decision this module implements). It must never break a run:
+Telemetry is local-only (no upload) and on by default. `HARNESS_TELEMETRY=0`
+(or false/off/no) or `--no-telemetry` turns it off completely: `begin_run`
+then creates no directory and every later writer stays a no-op. The root is
+created with mode 0o700 since bundles hold full prompts and gate output.
+It must never break a run:
 `begin_run`/`emit` swallow `OSError` and JSON-serialisation errors, print at
 most one warning per run to stderr, and stay stdlib-only.
 
@@ -48,7 +51,8 @@ This directory is the local, per-machine record of agentic-harness runs
 across every project it has been run on. Nothing here is uploaded anywhere;
 it exists so a human (or an AI) can inspect raw run data after the fact --
 in particular to spot a spec stuck failing the same way attempt after
-attempt with no progress.
+attempt with no progress. Disable it with HARNESS_TELEMETRY=0 or
+--no-telemetry.
 
 ## Layout
 
@@ -130,6 +134,31 @@ def default_dir() -> Path:
     base = os.environ.get("XDG_DATA_HOME")
     root = Path(base) if base else Path.home() / ".local" / "share"
     return root / "agentic-harness" / "telemetry"
+
+
+_OFF_VALUES = ("0", "false", "off", "no")
+
+
+def disabled_by_env() -> bool:
+    """True when `HARNESS_TELEMETRY` is set to 0/false/off/no (any case)."""
+    val = os.environ.get("HARNESS_TELEMETRY")
+    return val is not None and val.strip().lower() in _OFF_VALUES
+
+
+def is_enabled(settings) -> bool:
+    """Telemetry runs unless the settings (`--no-telemetry` /
+    `HARNESS_TELEMETRY`) or the live environment switch it off."""
+    return getattr(settings, "telemetry_enabled", True) and not disabled_by_env()
+
+
+def _ensure_root(root: Path) -> None:
+    """Create the telemetry root owner-only (0o700). A root the harness
+    creates, or the platform default root, is (re)tightened to 0o700; a
+    pre-existing user-chosen directory keeps its permissions."""
+    existed = root.is_dir()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not existed or root == default_dir():
+        os.chmod(root, 0o700)
 
 
 def resolve_dir(flag: str | None = None) -> Path:
@@ -221,15 +250,19 @@ def begin_run(settings, specs: list | None = None, *, gates: list[str] | None = 
 
     Best-effort: on failure this warns once and leaves telemetry inactive
     (`current_run_id()` stays `None`, `emit` stays a no-op) rather than
-    raising.
+    raising. When telemetry is disabled (`is_enabled`) it returns `None`
+    without touching the filesystem.
     """
     global _run_id, _root, _slug, _driver_name
     global _last_stage, _run_json_path, _run_start_monotonic
+    if not is_enabled(settings):
+        return None
     root = settings.telemetry_dir if settings.telemetry_dir is not None else resolve_dir()
     slug = project_slug(settings.project_dir)
     run_id = _generate_run_id()
     run_dir = root / slug / "_runs" / run_id
     try:
+        _ensure_root(root)
         run_dir.mkdir(parents=True, exist_ok=True)
         (root / "README.md").write_text(_README_TEMPLATE, encoding="utf-8")
     except OSError as e:

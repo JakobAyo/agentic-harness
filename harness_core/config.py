@@ -3,7 +3,8 @@
 Precedence (highest first): explicit CLI flag > real environment variable /
 .env value > built-in default. The .env loader never overwrites a variable
 that is already present in the real environment, so exported shell vars win
-over the file.
+over the file. Only `HARNESS_*` keys (plus `TERMINAL`) are taken from .env;
+any other key in the file is ignored.
 
 Stdlib only -- no python-dotenv dependency.
 """
@@ -54,18 +55,42 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # .env loading
 # --------------------------------------------------------------------------- #
 
-def load_dotenv(path: Path | None = None) -> dict:
-    """Load KEY=VALUE pairs from a .env file into os.environ.
+# Only these keys are ever exported from a .env file. Everything the harness
+# reads is namespaced `HARNESS_*`; the one exception is `$TERMINAL` (the
+# --debug terminal emulator, see `env_defaults`). Anything else -- e.g. a
+# cloned project's own API keys or settings sitting in its .env -- is ignored
+# so it never leaks into the harness process or the gates/agents it spawns.
+DOTENV_PREFIX = "HARNESS_"
+DOTENV_EXTRA_KEYS = frozenset({"TERMINAL"})
 
-    Returns the dict of values found in the file. Existing environment
-    variables are never overwritten (real env > .env). Supports blank lines,
-    `# comment` lines, an optional `export ` prefix, and single/double quoted
-    values. If `path` is None, looks for `.env` in the current working
-    directory first, then in the repo root.
+
+def dotenv_key_allowed(key: str) -> bool:
+    return key.startswith(DOTENV_PREFIX) or key in DOTENV_EXTRA_KEYS
+
+
+def find_dotenv(path: Path | None = None) -> Path | None:
+    """The .env file `load_dotenv` would read: `path` if given (whether or not
+    it exists -- the caller decides how to report a missing explicit file),
+    else `.env` in the current working directory, else in the repo root."""
+    if path is not None:
+        return Path(path)
+    candidates = [Path.cwd() / ".env", REPO_ROOT / ".env"]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def load_dotenv(path: Path | None = None) -> dict:
+    """Load harness settings from a .env file into os.environ.
+
+    Only keys accepted by `dotenv_key_allowed` (`HARNESS_*` plus `TERMINAL`)
+    are loaded; any other key is ignored, never exported. Returns the dict of
+    allowed values found in the file. Existing environment variables are
+    never overwritten (real env > .env). Supports blank lines, `# comment`
+    lines, an optional `export ` prefix, and single/double quoted values. If
+    `path` is given, only that file is read (a missing file loads nothing);
+    otherwise see `find_dotenv`.
     """
-    candidates = [path] if path else [Path.cwd() / ".env", REPO_ROOT / ".env"]
-    env_file = next((c for c in candidates if c and c.is_file()), None)
-    if env_file is None:
+    env_file = find_dotenv(path)
+    if env_file is None or not env_file.is_file():
         return {}
 
     found: dict = {}
@@ -79,7 +104,7 @@ def load_dotenv(path: Path | None = None) -> dict:
             continue
         key, val = line.split("=", 1)
         key, val = key.strip(), val.strip()
-        if not key:
+        if not key or not dotenv_key_allowed(key):
             continue
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
             val = val[1:-1]
@@ -185,6 +210,8 @@ def env_defaults() -> dict:
         "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
         "telegram_chat_id": env_str("HARNESS_TELEGRAM_CHAT_ID", None),
         "telemetry_dir": env_str("HARNESS_TELEMETRY_DIR", None),
+        # Local-only diagnostics, on by default; 0/false/off/no disables it.
+        "telemetry": env_bool("HARNESS_TELEMETRY", True),
     }
 
 
@@ -218,6 +245,7 @@ class Settings:
     debug_confirm: bool
     telemetry_dir: Path | None = None
     baseline_gates_enabled: bool = True
+    telemetry_enabled: bool = True
 
     @property
     def state_path(self) -> Path:
