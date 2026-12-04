@@ -175,6 +175,18 @@ class TelemetryDirDefaultTests(unittest.TestCase):
         self.assertEqual(defaults["telemetry_dir"], "/tmp/telemetry")
 
 
+class TelemetryEnabledDefaultTests(unittest.TestCase):
+    def test_defaults_to_on(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(env_defaults()["telemetry"])
+
+    def test_harness_telemetry_off_values_disable_it(self):
+        for off in ("0", "false", "off", "no"):
+            with self.subTest(off=off), \
+                    patch.dict("os.environ", {"HARNESS_TELEMETRY": off}, clear=True):
+                self.assertFalse(env_defaults()["telemetry"])
+
+
 class UnknownDriverTests(unittest.TestCase):
     def test_unknown_harness_driver_fails_fast(self):
         with patch.dict("os.environ", {"HARNESS_DRIVER": "bogus"}, clear=True):

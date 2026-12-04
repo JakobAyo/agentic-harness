@@ -103,6 +103,53 @@ class BaselineGatesFlagTests(unittest.TestCase):
         self.assertFalse(settings.baseline_gates_enabled)
 
 
+class NoTelemetryFlagTests(unittest.TestCase):
+    def _settings(self, argv_extra: list[str] | None = None, env: dict | None = None):
+        with patch.dict("os.environ", env or {}, clear=True):
+            defaults = cli.env_defaults()
+            args = cli.build_parser(defaults).parse_args(
+                ["--specs", "/tmp/specs", "--project-dir", "/tmp/project"]
+                + (argv_extra or []))
+            return cli.settings_from_args(args)
+
+    def test_defaults_to_enabled(self):
+        self.assertTrue(self._settings().telemetry_enabled)
+
+    def test_flag_disables_it(self):
+        self.assertFalse(self._settings(["--no-telemetry"]).telemetry_enabled)
+
+    def test_env_var_disables_it(self):
+        self.assertFalse(
+            self._settings(env={"HARNESS_TELEMETRY": "off"}).telemetry_enabled)
+
+    def test_full_run_with_flag_writes_no_telemetry(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            project_dir = tmp / "project"
+            project_dir.mkdir()
+            telemetry_dir = tmp / "telemetry"
+            spec_path = tmp / "S-1.md"
+            spec_path.write_text("## Goal\n\nx\n", encoding="utf-8")
+            spec = Spec(id="S-1", title="x", verify=None, body="",
+                        path=spec_path, content_hash="h")
+            argv = ["--specs", str(tmp), "--project-dir", str(project_dir),
+                    "--telemetry-dir", str(telemetry_dir), "--no-telemetry"]
+            with patch.dict("os.environ", {}, clear=True), \
+                 patch("harness_core.cli.load_dotenv", return_value={}), \
+                 patch("harness_core.cli.find_dotenv", return_value=None), \
+                 patch("harness_core.cli.load_specs", return_value=[spec]), \
+                 patch("harness_core.cli.subprocess.run",
+                       return_value=MagicMock(returncode=0)), \
+                 patch("harness_core.cli.sync_agent_skills", return_value=[]), \
+                 patch("harness_core.cli.run_specs", return_value=0), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(argv), 0)
+
+            self.assertFalse(telemetry_dir.exists())
+
+
 class EnvFileTests(unittest.TestCase):
     """`--env-file` picks the only .env file read; the loaded file is
     announced with one stderr line, and nothing is printed when none is."""

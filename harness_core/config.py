@@ -210,6 +210,8 @@ def env_defaults() -> dict:
         "telegram_token": env_str("HARNESS_TELEGRAM_TOKEN", None),
         "telegram_chat_id": env_str("HARNESS_TELEGRAM_CHAT_ID", None),
         "telemetry_dir": env_str("HARNESS_TELEMETRY_DIR", None),
+        # Local-only diagnostics, on by default; 0/false/off/no disables it.
+        "telemetry": env_bool("HARNESS_TELEMETRY", True),
     }
 
 
@@ -243,6 +245,7 @@ class Settings:
     debug_confirm: bool
     telemetry_dir: Path | None = None
     baseline_gates_enabled: bool = True
+    telemetry_enabled: bool = True
 
     @property
     def state_path(self) -> Path:
