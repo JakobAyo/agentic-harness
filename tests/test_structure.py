@@ -1,6 +1,6 @@
 """Unit tests for `harness_core.structure` -- the file-structure gate.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

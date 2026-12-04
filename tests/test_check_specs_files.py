@@ -3,21 +3,26 @@
 The linter ships as a standalone script under the skill's ``scripts/`` dir, so
 it is loaded by path rather than imported as a package module.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 _SCRIPT = (
     Path(__file__).resolve().parent.parent
     / ".claude" / "skills" / "create-specs" / "scripts" / "check_specs_files.py"
 )
-lint = SourceFileLoader("check_specs_files", str(_SCRIPT)).load_module()
+_spec = importlib.util.spec_from_file_location("check_specs_files", _SCRIPT)
+lint = importlib.util.module_from_spec(_spec)
+# Register before exec so decorators like @dataclass can resolve the module.
+sys.modules[_spec.name] = lint
+_spec.loader.exec_module(lint)
 
 
 class ParseTreeTests(unittest.TestCase):

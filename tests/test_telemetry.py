@@ -2,7 +2,7 @@
 project slug, run ids, event routing, envelope shape, and the
 never-fails-a-run guarantees.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
@@ -178,6 +178,57 @@ class RunIdShapeTests(unittest.TestCase):
 
             self.assertTrue((telemetry_dir / slug / "_runs" / run_id).is_dir())
             self.assertTrue((telemetry_dir / "README.md").is_file())
+
+
+class TelemetryOptOutTests(unittest.TestCase):
+    """`HARNESS_TELEMETRY=0` / `--no-telemetry` (Settings.telemetry_enabled)
+    disable telemetry completely: no directory is created, nothing written."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+
+    def _assert_nothing_written(self, settings, telemetry_dir: Path) -> None:
+        self.assertIsNone(telemetry.begin_run(settings))
+        self.assertIsNone(telemetry.current_run_id())
+        telemetry.emit("agent_call", foo="bar")
+        telemetry.end_run(0)
+        self.assertFalse(telemetry_dir.exists())
+
+    def test_settings_flag_disables_everything(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            telemetry_dir = Path(d) / "telemetry"
+            settings = _settings(Path(d) / "project", telemetry_dir)
+            settings.telemetry_enabled = False
+            self._assert_nothing_written(settings, telemetry_dir)
+
+    def test_env_var_off_values_disable_everything(self):
+        import tempfile
+        for off in ("0", "false", "OFF", "no", " False "):
+            with self.subTest(off=off), tempfile.TemporaryDirectory() as d, \
+                    patch.dict("os.environ", {"HARNESS_TELEMETRY": off}):
+                telemetry_dir = Path(d) / "telemetry"
+                settings = _settings(Path(d) / "project", telemetry_dir)
+                self._assert_nothing_written(settings, telemetry_dir)
+
+    def test_env_var_on_values_keep_it_enabled(self):
+        for on in ("1", "true", "yes", ""):
+            with self.subTest(on=on), patch.dict("os.environ", {"HARNESS_TELEMETRY": on}):
+                self.assertFalse(telemetry.disabled_by_env())
+
+    def test_root_is_created_owner_only(self):
+        import os
+        import stat
+        import tempfile
+        if os.name != "posix":
+            self.skipTest("POSIX permissions only")
+        with tempfile.TemporaryDirectory() as d:
+            telemetry_dir = Path(d) / "nested" / "telemetry"
+            settings = _settings(Path(d) / "project", telemetry_dir)
+            self.assertIsNotNone(telemetry.begin_run(settings))
+            mode = stat.S_IMODE(telemetry_dir.stat().st_mode)
+            self.assertEqual(mode, 0o700)
 
 
 class EmitInactiveUntilBegunTests(unittest.TestCase):

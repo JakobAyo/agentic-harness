@@ -4,7 +4,65 @@ All notable changes to this project are documented here. The format is based
 on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-04
+
+### Added
+- **Per-criterion review findings.** The acceptance reviewer now reports a
+  `FINDING:` line for each acceptance criterion it judges, and every unmet
+  criterion is kept in the feedback sent to the coder — grouped by
+  criterion, deduplicated across reviewers and budget-capped — instead of
+  being lost to a tail slice of long reviewer output.
+- **Verdict telemetry** now records the unmet criterion IDs and the finding
+  count for each review.
+- The bundled `acceptance-review` skill was rewritten to require cited
+  evidence (exact spec and output quotes) and bounded reading.
+- A `dev-version` maintainer skill marks `develop` with an `X.Y.Z.devN`
+  version so telemetry from unreleased work is distinguishable.
+- **Telemetry opt-out**: `HARNESS_TELEMETRY=0` (or `false`/`off`/`no`) or
+  `--no-telemetry` disables local telemetry entirely. The telemetry directory
+  is now created owner-only (0700).
+- **`--env-file PATH`** names the one `.env` file to load; the harness prints
+  `harness: loaded settings from <path>` to stderr whenever it loads one.
+- **GitHub Actions CI** (ruff + pytest on Python 3.9–3.14), Dependabot for
+  actions, `SECURITY.md`, and package metadata (classifiers, keywords, URLs).
+- Reference docs under `docs/` (configuration, architecture, telemetry,
+  Telegram, writing specs); the README is now a short overview.
+
+### Security
+- **`.env` only supplies `HARNESS_*` keys (plus `TERMINAL`)**. Other keys,
+  such as a project's own secrets, are no longer exported to the agent and
+  gate processes.
+- **The state dir (`.harness/`) is added to the target repo's
+  `.git/info/exclude`**, and the commit step is told never to stage it, so
+  run logs (full prompts and gate output) cannot end up in project history.
+- **Spec ids must match `[A-Za-z0-9._-]+`** and may not be `.`/`..`, so an id
+  can no longer write logs or telemetry outside the state dir.
+- **Branch names from specs are validated** with `git check-ref-format`, and
+  a failed branch checkout now halts the run instead of committing the spec
+  onto the base branch.
+
+### Changed
+- Minimum Python is now **3.9** (it was documented as 3.8 but never worked
+  there); the suite is verified on 3.9.
+- **Every panel reviewer now runs on every attempt**, including the attempt
+  that is about to be committed. The panel previously escalated: the
+  correctness lens ran alone and the rest ran only after it returned FAIL. Any
+  attempt the panel read was therefore an attempt already headed for a retry,
+  while an attempt correctness passed was committed without the test-quality or
+  scope lens ever reading it. Telemetry over 21 specs bears this out — 20 of
+  them shipped on a single reviewer's verdict. Rejecting cheaply is safe, since
+  a wrong rejection costs one retry; accepting cheaply is not, since a wrong
+  acceptance is a commit. A `review_panel` of 3 now costs three reviewer calls
+  per attempt rather than one on the accept path.
+- **A review panel now has to be unanimous**, where it previously passed an
+  attempt on a majority PASS. A majority vote is the right way to combine
+  redundant estimates of one quantity, where disagreement is noise. These
+  reviewers are not redundant: each answers a different question, so a scope
+  reviewer reporting no scope creep is no evidence against a correctness
+  reviewer reporting a broken requirement, and outvoting the dissenter discards
+  a finding on the word of reviewers that never examined it. One panel member's
+  FAIL now fails the attempt and its findings reach the coder. Ties, and
+  therefore the advice to prefer an odd `review_panel`, no longer exist.
 
 ## [0.9.0] - 2026-09-08
 
@@ -386,6 +444,7 @@ First public release.
 - Independent acceptance-criteria review agent (Opus 4.8).
 - Per-task git commits with captured `git-committer` output.
 
+[0.10.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.10.0
 [0.9.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.9.0
 [0.8.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.8.0
 [0.7.0]: https://github.com/JakobAyo/agentic-harness/releases/tag/v0.7.0

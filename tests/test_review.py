@@ -1,6 +1,6 @@
 """Unit tests for `harness_core.review` -- the acceptance-criteria reviewer.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
@@ -15,7 +15,8 @@ from unittest.mock import MagicMock, patch
 
 from harness_core.config import Settings
 from harness_core.driver import ClaudeDriver
-from harness_core.review import build_review_prompt, parse_verdict, review_acceptance
+from harness_core.review import (build_review_prompt, parse_verdict, parse_findings,
+                                  review_acceptance)
 from harness_core.specs import Spec
 from harness_core import telemetry
 
@@ -114,6 +115,18 @@ class BuildReviewPromptTests(unittest.TestCase):
         self.assertIn("GOAL_MARKER", prompt)
         self.assertIn("IMPL_MARKER", prompt)
 
+    def test_prompt_instructs_finding_format(self):
+        spec = Spec(id="S-000", title="dummy", verify=None, body=_FULL_BODY,
+                    path=Path("/tmp/dummy.md"), content_hash="deadbeef")
+        prompt = build_review_prompt(spec)
+
+        self.assertIn("FINDING:", prompt)
+        self.assertIn("AC-N", prompt)
+        self.assertIn("MET", prompt)
+        self.assertIn("UNMET", prompt)
+        # FINDING: instruction must precede the VERDICT: instruction
+        self.assertLess(prompt.index("FINDING:"), prompt.index("VERDICT:"))
+
 
 class ParseVerdictTests(unittest.TestCase):
     def test_plain_pass(self):
@@ -197,6 +210,115 @@ class ParseVerdictTests(unittest.TestCase):
         self.assertIsNone(parse_verdict(text))
 
 
+class ParseFindingsTests(unittest.TestCase):
+    def test_well_formed_met(self):
+        result = parse_findings("FINDING: AC-1 | MET | file.py:10 | criterion satisfied")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+        self.assertTrue(result[0].met)
+        self.assertEqual(result[0].location, "file.py:10")
+        self.assertEqual(result[0].note, "criterion satisfied")
+
+    def test_well_formed_unmet(self):
+        result = parse_findings("FINDING: AC-2 | UNMET | file.py:15 | missing check")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-2")
+        self.assertFalse(result[0].met)
+
+    def test_partially_met_counts_as_unmet(self):
+        result = parse_findings("FINDING: AC-1 | PARTIALLY MET | src/ | only halfway")
+        self.assertEqual(len(result), 1)
+        self.assertFalse(result[0].met)
+
+    def test_id_normalisation_no_dash(self):
+        result = parse_findings("FINDING: AC3 | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_id_normalisation_space(self):
+        result = parse_findings("FINDING: ac 3 | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_id_normalisation_with_dash(self):
+        result = parse_findings("FINDING: AC-3 | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_id_normalisation_markdown_bold(self):
+        result = parse_findings("FINDING: **AC-3** | MET | f | n")
+        self.assertEqual(result[0].criterion_id, "AC-3")
+
+    def test_markdown_bold_line(self):
+        result = parse_findings("**FINDING: AC-1 | MET | file.py | ok**")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+        self.assertTrue(result[0].met)
+
+    def test_markdown_heading_prefix(self):
+        result = parse_findings("## FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+
+    def test_markdown_blockquote_prefix(self):
+        result = parse_findings("> FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+
+    def test_markdown_unordered_list_prefix(self):
+        result = parse_findings("- FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+
+    def test_markdown_ordered_list_prefix(self):
+        result = parse_findings("1. FINDING: AC-1 | MET | file.py | ok")
+        self.assertEqual(len(result), 1)
+
+    def test_markdown_inline_code(self):
+        result = parse_findings("`FINDING: AC-1 | MET | file.py | ok`")
+        self.assertEqual(len(result), 1)
+
+    def test_malformed_too_few_fields_skipped(self):
+        result = parse_findings("FINDING: AC-1 | MET | only three fields")
+        self.assertEqual(result, [])
+
+    def test_malformed_too_many_fields_skipped(self):
+        result = parse_findings("FINDING: AC-1 | MET | loc | note | extra")
+        self.assertEqual(result, [])
+
+    def test_malformed_no_pipes_skipped(self):
+        result = parse_findings("FINDING: garbled no pipes here at all")
+        self.assertEqual(result, [])
+
+    def test_unrecognisable_criterion_id_skipped(self):
+        result = parse_findings("FINDING: SOMETHING | MET | f | n")
+        self.assertEqual(result, [])
+
+    def test_empty_string_returns_empty_list(self):
+        self.assertEqual(parse_findings(""), [])
+
+    def test_none_returns_empty_list(self):
+        self.assertEqual(parse_findings(None), [])
+
+    def test_no_finding_lines_returns_empty_list(self):
+        self.assertEqual(parse_findings("VERDICT: PASS\nsome prose"), [])
+
+    def test_preserves_order(self):
+        text = (
+            "FINDING: AC-2 | UNMET | src/b.py | missing\n"
+            "FINDING: AC-1 | MET | src/a.py | ok\n"
+            "FINDING: AC-3 | MET | src/c.py | done\n"
+        )
+        result = parse_findings(text)
+        self.assertEqual([f.criterion_id for f in result], ["AC-2", "AC-1", "AC-3"])
+
+    def test_mixed_valid_and_malformed_only_valid_returned(self):
+        text = (
+            "FINDING: AC-1 | MET | f | n\n"
+            "FINDING: garbled\n"
+            "FINDING: AC-2 | UNMET | f | n\n"
+        )
+        result = parse_findings(text)
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0].criterion_id, "AC-1")
+        self.assertEqual(result[1].criterion_id, "AC-2")
+
+
 class ReviewAccessRoleTests(unittest.TestCase):
     def test_reviewer_command_uses_read_only_mode_not_accept_edits(self):
         spec = Spec(id="S-000", title="dummy", verify=None, body="body",
@@ -223,7 +345,7 @@ class ReviewAccessRoleTests(unittest.TestCase):
         self.assertNotIn(driver.permission_modes["write"], cmd)
 
 
-class ReviewPanelMajorityTests(unittest.TestCase):
+class ReviewPanelUnanimityTests(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmpdir.cleanup)
@@ -248,29 +370,33 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("missing X", feedback)
 
-    def test_majority_pass_wins_over_one_dissenter(self):
+    def test_one_dissenter_fails_the_attempt(self):
+        # The lenses answer different questions, so two PASSes are no evidence
+        # against the third reviewer's finding: it is not outvoted.
         ok, feedback, _ = self._run([
             (True, "all good\nVERDICT: PASS"),
             (True, "fine\nVERDICT: PASS"),
             (True, "unique-fail-A\nVERDICT: FAIL"),
         ], panel_size=3)
-        self.assertTrue(ok)
-        self.assertIsNone(feedback)
+        self.assertFalse(ok)
+        self.assertIn("unique-fail-A", feedback)
 
-    def test_majority_fail_aggregates_every_dissenting_reviewer(self):
+    def test_every_dissenting_reviewer_is_aggregated(self):
+        # All three reviewers dissent, so all three feedback texts must appear.
         ok, feedback, _ = self._run([
-            (True, "ok\nVERDICT: PASS"),
+            (True, "unique-fail-C\nVERDICT: FAIL"),
             (True, "unique-fail-A\nVERDICT: FAIL"),
             (True, "unique-fail-B\nVERDICT: FAIL"),
         ], panel_size=3)
         self.assertFalse(ok)
         self.assertIn("unique-fail-A", feedback)
         self.assertIn("unique-fail-B", feedback)
+        self.assertIn("unique-fail-C", feedback)
 
-    def test_tie_resolves_to_fail(self):
+    def test_one_of_two_passing_resolves_to_fail(self):
         ok, _, _ = self._run([
-            (True, "all good\nVERDICT: PASS"),
             (True, "missing X\nVERDICT: FAIL"),
+            (True, "all good\nVERDICT: PASS"),
         ], panel_size=2)
         self.assertFalse(ok)
 
@@ -284,6 +410,114 @@ class ReviewPanelMajorityTests(unittest.TestCase):
         self.assertIn("unique-fail-A", feedback)
         self.assertIn("boom, no verdict line", feedback)
         self.assertIn("reviewer agent itself errored", feedback)
+
+
+class FullPanelTests(unittest.TestCase):
+    """Every panel reviewer runs on every attempt, including one about to ship.
+
+    Supersedes the S-025 escalation ladder, which ran the rest of the panel
+    only after the correctness lens failed — so the only attempts the full
+    panel ever read were attempts that were being thrown away.
+    """
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def _run_counting(self, verdicts, panel_size):
+        call_count = 0
+
+        original = _fake_run_capped_for(verdicts)
+
+        def counting_fake(cmd, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return original(cmd, **kwargs)
+
+        with patch("harness_core.agent.run_capped", side_effect=counting_fake):
+            result = review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=panel_size,
+            )
+        return result, call_count
+
+    def test_correctness_pass_still_runs_the_rest_of_the_panel(self):
+        # The accept path is the expensive one: correctness passing does not
+        # commit the attempt without test_quality and scope reading it too.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "all good\nVERDICT: PASS"),   # correctness
+            (True, "bad tests\nVERDICT: FAIL"),  # test_quality
+            (True, "creep\nVERDICT: FAIL"),      # scope
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("bad tests", feedback)
+        self.assertIn("creep", feedback)
+        self.assertEqual(calls, 3)
+        self.assertEqual([v.lens for v in verdicts],
+                         ["correctness", "test quality", "scope"])
+
+    def test_unanimous_pass_reports_every_reviewer(self):
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "ok\nVERDICT: PASS"),
+            (True, "ok\nVERDICT: PASS"),
+            (True, "ok\nVERDICT: PASS"),
+        ], panel_size=3)
+        self.assertTrue(ok)
+        self.assertIsNone(feedback)
+        self.assertEqual(calls, 3)
+        self.assertEqual(len(verdicts), 3)
+        self.assertTrue(all(v.passed for v in verdicts))
+
+    def test_lone_correctness_fail_is_not_outvoted(self):
+        # Correctness fails while test_quality and scope pass: the attempt fails
+        # and the correctness finding reaches the coder.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "lone fail\nVERDICT: FAIL"),   # correctness
+            (True, "ok\nVERDICT: PASS"),           # test_quality
+            (True, "ok\nVERDICT: PASS"),           # scope
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("lone fail", feedback)
+        self.assertEqual(len(verdicts), 3)
+        self.assertEqual(calls, 3)
+        self.assertEqual([v.passed for v in verdicts], [False, True, True])
+
+    def test_first_reviewer_fails_panel_agrees(self):
+        # Correctness fails, remaining reviewers also fail → unanimous FAIL.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (True, "fail-C\nVERDICT: FAIL"),   # correctness
+            (True, "fail-A\nVERDICT: FAIL"),   # test_quality
+            (True, "fail-B\nVERDICT: FAIL"),   # scope
+        ], panel_size=3)
+        self.assertFalse(ok)
+        self.assertIn("fail-A", feedback)
+        self.assertIn("fail-B", feedback)
+        self.assertIn("fail-C", feedback)
+        self.assertEqual(calls, 3)
+
+    def test_first_reviewer_errors_rest_of_panel_still_runs(self):
+        # A reviewer that errors has ok=False → treated as FAIL in the tally.
+        (ok, feedback, verdicts), calls = self._run_counting([
+            (False, "boom"),                    # correctness errors → FAIL
+            (True, "ok\nVERDICT: PASS"),        # test_quality
+            (True, "ok\nVERDICT: PASS"),        # scope
+        ], panel_size=3)
+        self.assertFalse(ok)  # an errored reviewer is a dissenter, not a loser
+        self.assertEqual(calls, 3)
+        self.assertFalse(verdicts[0].passed)
+
+    def test_panel_size_1_unchanged(self):
+        # Single-reviewer path is unaffected.
+        (ok, feedback, verdicts), calls = self._run_counting(
+            [(True, "missing X\nVERDICT: FAIL")], panel_size=1
+        )
+        self.assertFalse(ok)
+        self.assertIn("missing X", feedback)
+        self.assertEqual(len(verdicts), 1)
+        self.assertIsNone(verdicts[0].lens)
+        self.assertEqual(calls, 1)
 
 
 class ReviewPanelVerdictTests(unittest.TestCase):
@@ -305,13 +539,13 @@ class ReviewPanelVerdictTests(unittest.TestCase):
 
     def test_panel_verdicts_label_each_lens_and_its_pass_fail(self):
         _, _, verdicts = self._run([
-            (True, "ok\nVERDICT: PASS"),
+            (True, "fail\nVERDICT: FAIL"),
             (True, "bad\nVERDICT: FAIL"),
             (True, "ok\nVERDICT: PASS"),
         ], panel_size=3)
         self.assertEqual([v.lens for v in verdicts],
                          ["correctness", "test quality", "scope"])
-        self.assertEqual([v.passed for v in verdicts], [True, False, True])
+        self.assertEqual([v.passed for v in verdicts], [False, False, True])
 
     def test_panel_verdict_log_paths_are_per_reviewer(self):
         _, _, verdicts = self._run([
@@ -328,13 +562,13 @@ class ReviewPanelVerdictTests(unittest.TestCase):
         self.assertEqual(verdicts[0].log_path, self.log_path)
 
     def test_verdict_field_carries_the_raw_three_state_result(self):
-        # PASS and a genuine FAIL both carry their parsed verdict through...
+        # All three carry their parsed verdict (True/False) through.
         _, _, verdicts = self._run([
-            (True, "ok\nVERDICT: PASS"),
+            (True, "fail\nVERDICT: FAIL"),
             (True, "bad\nVERDICT: FAIL"),
             (True, "ok\nVERDICT: PASS"),
         ], panel_size=3)
-        self.assertEqual([v.verdict for v in verdicts], [True, False, True])
+        self.assertEqual([v.verdict for v in verdicts], [False, False, True])
 
     def test_no_usable_verdict_is_distinct_from_a_genuine_fail(self):
         # ...but a reviewer that never emits a VERDICT line -- whether it
@@ -358,13 +592,21 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
         self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
 
     def test_panel_runs_concurrently(self):
-        """A 3-way barrier that all reviewers must reach would deadlock under
-        sequential execution but completes when reviewers run concurrently."""
+        """A panel's reviewers run concurrently. A 2-way barrier between reviewers 1
+        and 2 would deadlock under sequential execution but completes in parallel."""
         import threading
 
-        barrier = threading.Barrier(3, timeout=5)
+        barrier = threading.Barrier(2, timeout=5)
 
         def fake_barrier_run_capped(cmd, **kwargs):
+            prompt = ""
+            for j, arg in enumerate(cmd):
+                if arg == "-p" and j + 1 < len(cmd):
+                    prompt = cmd[j + 1]
+                    break
+            if "correctness" in prompt:
+                return 0, json.dumps({"result": "VERDICT: FAIL", "is_error": False}), "", False
+            # Remaining reviewers must reach the barrier simultaneously.
             barrier.wait()
             return 0, json.dumps({"result": "ok\nVERDICT: PASS", "is_error": False}), "", False
 
@@ -374,14 +616,14 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                 "claude", ClaudeDriver(), self.log_path,
                 panel_size=3,
             )
-        self.assertTrue(ok)
+        self.assertFalse(ok)  # correctness dissents → FAIL
         self.assertEqual(len(verdicts), 3)
 
     def test_panel_verdicts_stay_in_panel_order_when_reviewers_finish_out_of_order(self):
-        """Reviewer 0 finishes last; verdicts must still be in panel order."""
+        """Scope (r2) finishes before test_quality (r1); verdicts must still be
+        returned in panel order [r0, r1, r2]."""
         import threading
 
-        r1_done = threading.Event()
         r2_done = threading.Event()
 
         def fake_ordered_run_capped(cmd, **kwargs):
@@ -391,13 +633,12 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                     prompt = cmd[j + 1]
                     break
             if "correctness" in prompt:
-                # r0 waits for r1 and r2 to signal completion first
-                r1_done.wait(timeout=5)
-                r2_done.wait(timeout=5)
-                return (0, json.dumps({"result": "r0-pass\nVERDICT: PASS",
+                # r0 finishes immediately.
+                return (0, json.dumps({"result": "r0-fail\nVERDICT: FAIL",
                                        "is_error": False}), "", False)
             elif "test quality" in prompt:
-                r1_done.set()
+                # r1 waits for r2 to finish first.
+                r2_done.wait(timeout=5)
                 return (0, json.dumps({"result": "r1-fail\nVERDICT: FAIL",
                                        "is_error": False}), "", False)
             else:  # scope
@@ -412,9 +653,9 @@ class ReviewPanelConcurrencyTests(unittest.TestCase):
                 panel_size=3,
             )
 
-        # Despite finishing in order r2, r1, r0 — verdicts stay in panel order.
+        # r2 (scope) finished before r1 (test_quality) — verdicts stay in panel order.
         self.assertEqual([v.lens for v in verdicts], ["correctness", "test quality", "scope"])
-        self.assertEqual([v.passed for v in verdicts], [True, False, True])
+        self.assertEqual([v.passed for v in verdicts], [False, False, True])
 
 
 class DebugModeReviewTests(unittest.TestCase):
@@ -546,12 +787,18 @@ class DebugConfirmPromptTests(unittest.TestCase):
         self.assertIn("acceptance reviewer", captured["prompt"])
 
     def test_panel_prompts_never_interleave_and_name_their_lens(self):
-        """A missing-verdict panel of 3 must serialise the prompt (never more
-        than one input() call in flight) and each prompt names its lens."""
+        """Prompts for a panel's no-verdict reviewers must be serialised (never
+        more than one input() call in flight) and each must name its lens.
+
+All three reviewers run concurrently, each gets a no-verdict prompt,
+        and those prompts must not interleave.
+        """
         lock = threading.Lock()
         in_flight = 0
         overlapped = False
         prompts: list[str] = []
+        # One reviewer is answered "n" (FAIL), the other two "y" (PASS).
+        answers = iter(["n", "y", "y"])
 
         def fake_input(prompt):
             nonlocal in_flight, overlapped
@@ -563,7 +810,7 @@ class DebugConfirmPromptTests(unittest.TestCase):
             prompts.append(prompt)
             with lock:
                 in_flight -= 1
-            return "y"
+            return next(answers)
 
         with patch("sys.stdin.isatty", return_value=True), \
              patch("builtins.input", side_effect=fake_input):
@@ -573,8 +820,95 @@ class DebugConfirmPromptTests(unittest.TestCase):
         self.assertEqual(len(prompts), 3)
         for lens_label in ("correctness", "test quality", "scope"):
             self.assertTrue(any(lens_label in p for p in prompts))
-        self.assertTrue(ok)
-        self.assertTrue(all(v.passed for v in verdicts))
+        # One reviewer FAIL ("n"), two PASS ("y") → not unanimous → FAIL.
+        self.assertFalse(ok)
+        self.assertEqual(sorted(v.passed for v in verdicts), [False, True, True])
+
+
+class ReviewFeedbackAggregationTests(unittest.TestCase):
+    """S-023: criterion-grouped, deduplicated, budget-capped feedback aggregation."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.log_path = Path(self._tmpdir.name) / "attempt-1.review.log"
+
+    def _run(self, verdicts, panel_size, max_chars=8000):
+        with patch("harness_core.agent.run_capped",
+                   side_effect=_fake_run_capped_for(verdicts)):
+            return review_acceptance(
+                _SPEC, Path("/tmp/project"), "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path,
+                panel_size=panel_size, max_chars=max_chars,
+            )
+
+    def test_over_budget_panel_keeps_every_unmet_criterion(self):
+        long_note = "x" * 200
+        r1 = (
+            f"FINDING: AC-1 | UNMET | file.py:1 | {long_note}\n"
+            f"FINDING: AC-2 | MET | file.py:2 | ok\n"
+            "VERDICT: FAIL"
+        )
+        r2 = (
+            f"FINDING: AC-1 | MET | file.py:1 | ok\n"
+            f"FINDING: AC-2 | UNMET | file.py:2 | {long_note}\n"
+            "VERDICT: FAIL"
+        )
+        r3 = (
+            f"FINDING: AC-1 | MET | file.py:1 | ok\n"
+            f"FINDING: AC-2 | MET | file.py:2 | ok\n"
+            f"FINDING: AC-3 | UNMET | file.py:3 | {long_note}\n"
+            "VERDICT: FAIL"
+        )
+        ok, feedback, _ = self._run(
+            [(True, r1), (True, r2), (True, r3)],
+            panel_size=3, max_chars=500,
+        )
+        self.assertFalse(ok)
+        self.assertIn("AC-1", feedback)
+        self.assertIn("AC-2", feedback)
+        self.assertIn("AC-3", feedback)
+
+    def test_same_criterion_same_evidence_reported_once(self):
+        r1 = "FINDING: AC-1 | UNMET | file.py:10 | missing check\nVERDICT: FAIL"
+        r2 = "FINDING: AC-1 | UNMET | file.py:10 | missing check\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, r1), (True, r2)], panel_size=2)
+        self.assertFalse(ok)
+        self.assertEqual(feedback.count("missing check"), 1)
+
+    def test_same_criterion_different_evidence_both_kept(self):
+        r1 = "FINDING: AC-1 | UNMET | file.py:10 | missing null check\nVERDICT: FAIL"
+        r2 = "FINDING: AC-1 | UNMET | review.py:5 | wrong logic\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, r1), (True, r2)], panel_size=2)
+        self.assertFalse(ok)
+        self.assertIn("missing null check", feedback)
+        self.assertIn("wrong logic", feedback)
+
+    def test_panel_with_prose_only_reviewer_includes_prose(self):
+        r1 = "FINDING: AC-1 | UNMET | file.py:1 | missing\nVERDICT: FAIL"
+        r2 = "No findings, just prose about why it fails.\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, r1), (True, r2)], panel_size=2)
+        self.assertFalse(ok)
+        self.assertIn("AC-1", feedback)
+        self.assertIn("just prose about why it fails", feedback)
+
+    def test_max_chars_never_exceeded(self):
+        long_note = "y" * 1000
+        r1 = f"FINDING: AC-1 | UNMET | file.py:1 | {long_note}\nVERDICT: FAIL"
+        r2 = f"FINDING: AC-2 | UNMET | file.py:2 | {long_note}\nVERDICT: FAIL"
+        r3 = f"FINDING: AC-3 | UNMET | file.py:3 | {long_note}\nVERDICT: FAIL"
+        _, feedback, _ = self._run(
+            [(True, r1), (True, r2), (True, r3)],
+            panel_size=3, max_chars=300,
+        )
+        self.assertLessEqual(len(feedback), 300)
+
+    def test_single_reviewer_no_findings_preserves_tail_slice(self):
+        long_text = "a" * 100 + "\nVERDICT: FAIL"
+        ok, feedback, _ = self._run([(True, long_text)], panel_size=1, max_chars=20)
+        self.assertFalse(ok)
+        self.assertLessEqual(len(feedback), 20)
+        self.assertTrue(long_text.endswith(feedback))
 
 
 class InvokeAgentStageTests(unittest.TestCase):
@@ -648,10 +982,11 @@ class VerdictTelemetryTests(unittest.TestCase):
         telemetry.begin_run(_telemetry_settings(self.project_dir, self.telemetry_dir))
 
     def test_panel_of_three_emits_three_events_in_panel_order(self):
+        # First reviewer (correctness) fails to trigger escalation so all three run.
         self._begin_run()
         with patch("harness_core.agent.run_capped",
                    side_effect=_fake_run_capped_for([
-                       (True, "ok\nVERDICT: PASS"),
+                       (True, "ok\nVERDICT: FAIL"),
                        (True, "bad\nVERDICT: FAIL"),
                        (True, "ok\nVERDICT: PASS"),
                    ])):
@@ -667,12 +1002,12 @@ class VerdictTelemetryTests(unittest.TestCase):
         self.assertEqual([e["lens"] for e in events],
                          ["correctness", "test quality", "scope"])
         self.assertTrue(all(e["reviewer_kind"] == "acceptance" for e in events))
-        self.assertEqual([e["passed"] for e in events], [True, False, True])
-        self.assertEqual([e["raw_verdict"] for e in events], [True, False, True])
+        self.assertEqual([e["passed"] for e in events], [False, False, True])
+        self.assertEqual([e["raw_verdict"] for e in events], [False, False, True])
         self.assertTrue(all(e["agent_ok"] for e in events))
         self.assertTrue(all(e["debug_confirmed"] is False for e in events))
-        self.assertEqual(events[0]["feedback_chars"], 0)  # PASS -> no feedback
-        self.assertGreater(events[1]["feedback_chars"], 0)  # FAIL -> feedback text
+        self.assertGreater(events[0]["feedback_chars"], 0)  # FAIL -> feedback text
+        self.assertEqual(events[2]["feedback_chars"], 0)    # PASS -> no feedback
         self.assertEqual(
             [Path(e["log_path"]).name for e in events],
             ["attempt-1.review.r1.log", "attempt-1.review.r2.log", "attempt-1.review.r3.log"],
@@ -697,10 +1032,12 @@ class VerdictTelemetryTests(unittest.TestCase):
         self.assertIsNone(events["test quality"]["raw_verdict"])
 
     def test_exception_in_one_reviewer_still_yields_panel_size_events(self):
+        # Exception in correctness (reviewer 0) triggers escalation; test_quality
+        # and scope run and both pass.  All three events must still be emitted.
         self._begin_run()
 
         def fake_invoke(prompt, *args, **kwargs):
-            if "test quality" in prompt:
+            if "correctness" in prompt:
                 raise RuntimeError("boom")
             return True, "ok\nVERDICT: PASS"
 
@@ -712,14 +1049,14 @@ class VerdictTelemetryTests(unittest.TestCase):
 
         events = sorted(self._events(), key=lambda e: e["panel_index"])
         self.assertEqual(len(events), 3)
-        failed = next(e for e in events if e["lens"] == "test quality")
+        failed = next(e for e in events if e["lens"] == "correctness")
         self.assertFalse(failed["passed"])
         self.assertIsNone(failed["raw_verdict"])
         self.assertFalse(failed["agent_ok"])
         self.assertFalse(failed["debug_confirmed"])
         self.assertGreater(failed["feedback_chars"], 0)
 
-        others = [e for e in events if e["lens"] != "test quality"]
+        others = [e for e in events if e["lens"] != "correctness"]
         self.assertTrue(all(e["passed"] for e in others))
         self.assertTrue(all(e["agent_ok"] for e in others))
 
@@ -740,6 +1077,84 @@ class VerdictTelemetryTests(unittest.TestCase):
         self.assertTrue(events[0]["debug_confirmed"])
         self.assertTrue(events[0]["passed"])
         self.assertIsNone(events[0]["raw_verdict"])
+
+    def test_verdict_event_carries_unmet_ids_and_finding_count_when_findings_present(self):
+        self._begin_run()
+        reviewer_output = (
+            "FINDING: AC-1 | UNMET | file.py:1 | missing check\n"
+            "FINDING: AC-2 | MET | file.py:2 | ok\n"
+            "FINDING: AC-3 | UNMET | file.py:3 | wrong logic\n"
+            "VERDICT: FAIL"
+        )
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, reviewer_output)):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["finding_count"], 3)
+        self.assertEqual(events[0]["unmet_criterion_ids"], ["AC-1", "AC-3"])
+
+    def test_verdict_event_carries_empty_list_and_zero_when_no_findings(self):
+        self._begin_run()
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, "prose only, no finding lines\nVERDICT: FAIL")):
+            review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["unmet_criterion_ids"], [])
+        self.assertEqual(events[0]["finding_count"], 0)
+
+    def test_verdict_event_carries_empty_list_and_zero_when_agent_errored(self):
+        self._begin_run()
+
+        def fake_invoke(prompt, *args, **kwargs):
+            raise RuntimeError("agent boom")
+
+        with patch("harness_core.review.invoke_agent", side_effect=fake_invoke):
+            ok, _, _ = review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        self.assertFalse(ok)
+        events = self._events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["unmet_criterion_ids"], [])
+        self.assertEqual(events[0]["finding_count"], 0)
+
+    def test_telemetry_failure_does_not_change_verdict(self):
+        self._begin_run()
+        reviewer_output = (
+            "FINDING: AC-1 | UNMET | file.py:1 | missing\n"
+            "VERDICT: FAIL"
+        )
+        original_emit = telemetry.emit
+
+        def failing_emit(event_type, **kwargs):
+            if event_type == "verdict":
+                raise OSError("disk full")
+            original_emit(event_type, **kwargs)
+
+        with patch("harness_core.review.invoke_agent",
+                   return_value=(True, reviewer_output)), \
+             patch("harness_core.telemetry.emit", side_effect=failing_emit):
+            ok, feedback, verdicts = review_acceptance(
+                _SPEC, self.project_dir, "claude-opus-4-8",
+                "claude", ClaudeDriver(), self.log_path, panel_size=1,
+            )
+
+        self.assertFalse(ok)
+        self.assertIn("missing", feedback)
+        self.assertEqual(len(verdicts), 1)
+        self.assertFalse(verdicts[0].passed)
 
 
 if __name__ == "__main__":

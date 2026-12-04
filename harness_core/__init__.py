@@ -18,7 +18,10 @@ is run with Sonnet 4.6. For each spec it:
 Stdlib only -- no pip install required.
 
 `__version__` is the single source of truth for the version; the git release
-tag (vX.Y.Z) must match it.
+tag (vX.Y.Z) must match it. Between releases `develop` carries a
+`X.Y.Z.devN` pre-release marker so telemetry from unmerged work is
+distinguishable from the last released version; the release skill replaces it
+with the plain `X.Y.Z` it tags.
 
 The implementation is split by responsibility:
   config       -- defaults, .env loading, resolved Settings
@@ -36,4 +39,4 @@ The implementation is split by responsibility:
   cli          -- argument parsing + wiring (entrypoint: main)
 """
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"

@@ -11,6 +11,19 @@ from .frontmatter import parse_frontmatter
 
 VALID_TYPES = {"feat", "fix", "chore", "debug"}
 
+# A spec id is used verbatim as a path component (e.g. the per-spec log
+# directory `<logs_root>/<id>/`), so it is restricted to a safe charset;
+# `.` and `..` are rejected separately since they match the charset.
+_SPEC_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def spec_id_error(spec_id: str) -> str | None:
+    """Why `spec_id` is not a safe spec id, or None if it is."""
+    if spec_id in (".", "..") or not _SPEC_ID_RE.match(spec_id):
+        return (f"invalid spec id '{spec_id}': must match [A-Za-z0-9._-]+ "
+                "and must not be '.' or '..'")
+    return None
+
 # The single type -> review-weight mapping: `chore` is gate-only (skips the
 # acceptance reviewer); everything else -- including an absent or unrecognised
 # type -- keeps the conservative default of running it.
@@ -123,6 +136,9 @@ def load_specs(specs: Path) -> list[Spec]:
         raw = p.read_text(encoding="utf-8")
         meta, body = parse_frontmatter(raw)
         tid = str(meta.get("id") or p.stem)
+        id_err = spec_id_error(tid)
+        if id_err:
+            raise ValueError(f"{id_err} (in {p})")
         if tid in seen_ids:
             raise ValueError(f"duplicate spec id '{tid}' (in {p})")
         seen_ids.add(tid)
@@ -140,6 +156,12 @@ def load_specs(specs: Path) -> list[Spec]:
         branch_raw = meta.get("branch")
         branch = str(branch_raw).strip() if branch_raw else None
         branch = branch or None
+        if branch is not None:
+            # Imported lazily: git -> agent -> specs would otherwise cycle.
+            from .git import branch_name_error
+            branch_err = branch_name_error(branch)
+            if branch_err:
+                raise ValueError(f"{branch_err} (in {p})")
 
         review_panel_raw = meta.get("review_panel")
         try:

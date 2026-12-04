@@ -35,6 +35,15 @@ _VERDICT_LABEL_RE = re.compile(r"\bVERDICT\s*:\s*(.*)$", re.IGNORECASE)
 _PASS_TOKEN_RE = re.compile(r"\bPASS(?:ED)?\b", re.IGNORECASE)
 _FAIL_TOKEN_RE = re.compile(r"\bFAIL(?:ED)?\b", re.IGNORECASE)
 
+# parse_findings uses a separate noise strategy that preserves the | field
+# separator. Inline Markdown decoration is stripped with a targeted RE; leading
+# line-level decoration (headings, blockquotes, list markers) is stripped with
+# a prefix RE. The AC id normaliser accepts AC-N, ACN, and ac N variants.
+_FINDINGS_INLINE_DECOR_RE = re.compile(r"[*_`~]+")
+_FINDINGS_LINE_PREFIX_RE = re.compile(r"^(?:[#>*\-]+\s*|\d+\.\s*)")
+_FINDINGS_LABEL_RE = re.compile(r"\bFINDING\s*:\s*(.+)$", re.IGNORECASE)
+_AC_ID_RE = re.compile(r"\bAC[\s\-]?(\d+)\b", re.IGNORECASE)
+
 # The sections the acceptance reviewer actually judges. Acceptance Criteria
 # is required -- without it there is nothing to review -- so its absence
 # falls back to the full spec body rather than risk silently dropping a
@@ -48,6 +57,13 @@ class ReviewerVerdict(NamedTuple):
     passed: bool
     log_path: Path
     verdict: bool | None
+
+
+class CriterionFinding(NamedTuple):
+    criterion_id: str  # normalised, e.g. "AC-1"
+    met: bool          # True iff reviewer reported MET; anything else is False
+    location: str      # evidence location from the FINDING: line
+    note: str          # short note from the FINDING: line
 
 # Distinct lenses for a multi-reviewer panel (see review_acceptance's
 # panel_size). Each steers a reviewer toward one class of problem, so a panel
@@ -100,10 +116,18 @@ def build_review_prompt(spec: Spec, lens: str | None = None) -> str:
     parts += [
         "## Output format",
         "Go through each acceptance criterion and briefly state whether it is met "
-        "and the evidence. Then, as the VERY LAST line of your response, output "
-        "exactly one of the following as a plain, undecorated line -- no bold, "
-        "heading, blockquote, list marker, code formatting, or other Markdown "
-        "decoration around it:",
+        "and the evidence. Before your final verdict, emit one plain, undecorated "
+        "line per acceptance criterion, in the order the criteria appear in the "
+        "spec, using exactly this format:",
+        "FINDING: AC-N | MET | <evidence location> | <short note>",
+        "Use MET if the criterion is fully and correctly satisfied; use UNMET for "
+        "anything else, including partial satisfaction. Number the criteria 1-based "
+        "in the order they appear in the spec (AC-1 for the first criterion, AC-2 "
+        "for the second, and so on). Do not add any Markdown decoration to "
+        "FINDING: lines.",
+        "Then, as the VERY LAST line of your response, output exactly one of the "
+        "following as a plain, undecorated line -- no bold, heading, blockquote, "
+        "list marker, code formatting, or other Markdown decoration around it:",
         f"{VERDICT_PREFIX} PASS",
         f"{VERDICT_PREFIX} FAIL",
         "Output PASS only if every criterion is met. If any criterion is unmet, "
@@ -147,6 +171,114 @@ def parse_verdict(text: str) -> bool | None:
         # else: label present but no recognisable token -- not a verdict
         # line, leave the running verdict untouched.
     return verdict
+
+
+def _normalise_criterion_id(raw: str) -> str | None:
+    """Return "AC-N" for any recognisable AC id variant, or None if unrecognisable."""
+    m = _AC_ID_RE.search(raw)
+    if not m:
+        return None
+    return f"AC-{m.group(1)}"
+
+
+def parse_findings(text: str) -> list[CriterionFinding]:
+    """Parse FINDING: lines from a reviewer's output into an ordered list.
+
+    Each recognisable FINDING: line yields one CriterionFinding; malformed
+    lines are skipped without raising. Returns an empty list when no FINDING:
+    lines are found or when ``text`` is empty/None.
+    """
+    if not text:
+        return []
+    findings: list[CriterionFinding] = []
+    for line in text.splitlines():
+        cleaned = _FINDINGS_LINE_PREFIX_RE.sub("", line.strip())
+        cleaned = _FINDINGS_INLINE_DECOR_RE.sub("", cleaned)
+        m = _FINDINGS_LABEL_RE.search(cleaned)
+        if not m:
+            continue
+        parts = [p.strip() for p in m.group(1).split("|")]
+        if len(parts) != 4:
+            continue
+        criterion_raw, status_raw, location, note = parts
+        criterion_id = _normalise_criterion_id(criterion_raw)
+        if criterion_id is None:
+            continue
+        findings.append(CriterionFinding(
+            criterion_id=criterion_id,
+            met=status_raw.upper() == "MET",
+            location=location,
+            note=note,
+        ))
+    return findings
+
+
+def _aggregate_dissenting_feedback(
+    dissenting: list[tuple[int, ReviewerVerdict, str | None]],
+    max_chars: int,
+) -> str:
+    """Group dissenting findings by criterion id, deduplicate, and trim to budget.
+
+    Every unmet criterion is represented even when combined reviewer text
+    exceeds ``max_chars``. Prose-only reviewers (no parseable FINDING: lines)
+    contribute their raw text as separate sections. Trimming is marked
+    explicitly with ``[trimmed]``; a whole section is never silently dropped.
+    """
+    criterion_entries: dict[str, list[tuple[str, str, str]]] = {}
+    prose_sections: list[tuple[str, str]] = []
+
+    for i, v, fb in dissenting:
+        reviewer_label = (f"Reviewer {i + 1} ({v.lens})" if v.lens
+                          else f"Reviewer {i + 1}")
+        text = fb or ""
+        unmet = [f for f in parse_findings(text) if not f.met]
+
+        if not unmet:
+            if text.strip():
+                prose_sections.append((reviewer_label, text))
+        else:
+            for finding in unmet:
+                cid = finding.criterion_id
+                if cid not in criterion_entries:
+                    criterion_entries[cid] = []
+                key = (finding.location, finding.note)
+                if key not in {(e[0], e[1]) for e in criterion_entries[cid]}:
+                    criterion_entries[cid].append(
+                        (finding.location, finding.note, reviewer_label)
+                    )
+
+    sections: list[str] = []
+    for cid, entries in criterion_entries.items():
+        lines = [f"- {cid} UNMET | {e[0]} | {e[1]} (via {e[2]})"
+                 for e in entries]
+        sections.append(f"### {cid}\n" + "\n".join(lines))
+    for reviewer_label, prose in prose_sections:
+        sections.append(
+            f"### {reviewer_label} (no structured findings)\n{prose}"
+        )
+
+    if not sections:
+        return ""
+
+    _TRIM_MARKER = " [trimmed]"
+    remaining_budget = max_chars
+    remaining_count = len(sections)
+    result_parts: list[str] = []
+
+    for section in sections:
+        per_section = remaining_budget // remaining_count
+        if len(section) <= per_section:
+            result_parts.append(section)
+            remaining_budget -= len(section)
+        else:
+            cut = max(0, per_section - len(_TRIM_MARKER))
+            trimmed = section[:cut] + _TRIM_MARKER
+            result_parts.append(trimmed)
+            remaining_budget = max(0, remaining_budget - len(trimmed))
+        remaining_count -= 1
+
+    output = "\n\n".join(result_parts)
+    return output[:max_chars]
 
 
 # Serialises the debug-confirmation prompt so a reviewer panel's concurrent
@@ -198,7 +330,8 @@ def confirm_missing_verdict(spec: Spec, reviewer_label: str, debug: bool,
 def _emit_verdict_event(*, lens: str | None, panel_index: int, panel_size: int,
                         passed: bool, raw_verdict: bool | None,
                         agent_ok: bool | None, debug_confirmed: bool,
-                        feedback: str | None, log_path: Path) -> None:
+                        feedback: str | None, log_path: Path,
+                        unmet_criterion_ids: list[str], finding_count: int) -> None:
     """Emit one `verdict` event for a single acceptance reviewer. Never
     raises -- a failure here must never change what the reviewer returns."""
     try:
@@ -214,6 +347,8 @@ def _emit_verdict_event(*, lens: str | None, panel_index: int, panel_size: int,
             debug_confirmed=debug_confirmed,
             feedback_chars=len(feedback or ""),
             log_path=str(log_path.resolve()),
+            unmet_criterion_ids=unmet_criterion_ids,
+            finding_count=finding_count,
         )
     except Exception:
         pass
@@ -265,6 +400,9 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
     )
     verdict = parse_verdict(result_text)
     debug_confirmed = False
+    findings = parse_findings(result_text)
+    finding_count = len(findings)
+    unmet_criterion_ids = [f.criterion_id for f in findings if not f.met]
 
     if verdict is True:
         met, feedback = True, None
@@ -295,7 +433,9 @@ def _run_single_reviewer(spec: Spec, project_dir: Path, model: str,
                         panel_index=panel_index, panel_size=panel_size,
                         passed=met, raw_verdict=verdict, agent_ok=ok,
                         debug_confirmed=debug_confirmed, feedback=feedback,
-                        log_path=log_path)
+                        log_path=log_path,
+                        unmet_criterion_ids=unmet_criterion_ids,
+                        finding_count=finding_count)
     return met, feedback, verdict
 
 
@@ -315,17 +455,24 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
     """Run the acceptance reviewer(s). Returns (met, feedback, verdicts).
 
     With ``panel_size`` 1 (the default), this runs exactly one reviewer, same
-    as before. With a larger panel, that many independent reviewers run
-    concurrently, each steered toward a distinct lens (see LENSES), and the
-    overall verdict is PASS only when a majority of them return PASS.
+    as before. With a larger panel, every reviewer runs, concurrently, each
+    steered toward a distinct lens (see LENSES). The overall verdict is PASS
+    only when every reviewer returns PASS; a single dissenter fails the attempt.
+
+    Every reviewer runs on every attempt, including the attempt that is about
+    to be committed. Escalating to the rest of the panel only after a first
+    FAIL costs less, but it means the panel only ever reads attempts that are
+    being thrown away: an attempt the correctness lens passes is committed
+    without the test-quality or scope lens ever seeing it. Rejecting cheaply is
+    safe -- a wrong rejection costs one retry -- but accepting cheaply is not,
+    because a wrong acceptance is a commit.
 
     ``met`` is (True, None) when the panel passes, else (False, feedback) where
     feedback aggregates the dissenting (FAIL) reviewers' findings, truncated to
     the same budget used for gate failures, ready to feed back to the coder.
 
     ``verdicts`` is one :class:`ReviewerVerdict` per reviewer, in panel order,
-    for the reporter to break down which lens passed or failed. It is returned
-    whether the panel passed or failed.
+    carrying that reviewer's lens label, PASS/FAIL and log path.
     """
     panel_size = max(1, panel_size)
 
@@ -345,31 +492,45 @@ def review_acceptance(spec: Spec, project_dir: Path, model: str,
             _emit_verdict_event(lens=_lens_label(lens) if lens else None,
                                 panel_index=i + 1, panel_size=panel_size,
                                 passed=ok, raw_verdict=verdict, agent_ok=False,
-                                debug_confirmed=False, feedback=fb, log_path=rlog)
+                                debug_confirmed=False, feedback=fb, log_path=rlog,
+                                unmet_criterion_ids=[], finding_count=0)
         return ok, fb, _lens_label(lens) if lens else None, rlog, verdict
 
-    with ThreadPoolExecutor(max_workers=panel_size) as executor:
-        futures = [executor.submit(_task, i) for i in range(panel_size)]
+    if panel_size == 1:
+        ok, fb, lens_label, rlog, verdict = _task(0)
+        verdicts: list[ReviewerVerdict] = [
+            ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog, verdict=verdict)
+        ]
+        feedbacks: list[str | None] = [fb]
+    else:
+        # Every reviewer runs, on every attempt -- see the note in the docstring
+        # on why the accept path must not be the cheap one.
+        with ThreadPoolExecutor(max_workers=panel_size) as executor:
+            futures = [executor.submit(_task, i) for i in range(panel_size)]
+        verdicts = []
+        feedbacks = []
+        # Collect in submission order so verdicts[i] always belongs to reviewer i.
+        for fut in futures:
+            ok2, fb2, lens2, rlog2, verdict2 = fut.result()
+            verdicts.append(ReviewerVerdict(lens=lens2, passed=ok2,
+                                            log_path=rlog2, verdict=verdict2))
+            feedbacks.append(fb2)
 
-    # Collect in submission order so verdicts[i] always belongs to reviewer i.
-    verdicts: list[ReviewerVerdict] = []
-    feedbacks: list[str | None] = []
-    for fut in futures:
-        ok, fb, lens_label, rlog, verdict = fut.result()
-        verdicts.append(ReviewerVerdict(lens=lens_label, passed=ok, log_path=rlog,
-                                        verdict=verdict))
-        feedbacks.append(fb)
-
-    passes = sum(1 for v in verdicts if v.passed)
-    if passes * 2 > panel_size:
+    # Unanimity, not a majority. The lenses answer different questions, so they
+    # are not redundant estimates of one quantity that a vote could de-noise: a
+    # scope reviewer reporting no scope creep is no evidence against a
+    # correctness reviewer reporting a broken requirement. Outvoting a dissenter
+    # discards a finding on the word of reviewers that never examined it.
+    if all(v.passed for v in verdicts):
         return True, None, verdicts
 
     dissenting = [(i, v, fb) for i, (v, fb) in enumerate(zip(verdicts, feedbacks))
                   if not v.passed]
     if panel_size == 1:
-        return False, (dissenting[0][2] or "")[-max_chars:], verdicts
+        fb = dissenting[0][2] or ""
+        unmet = [f for f in parse_findings(fb) if not f.met]
+        if not unmet:
+            # No parseable findings: preserve today's tail-slice behaviour.
+            return False, fb[-max_chars:], verdicts
 
-    aggregated = "\n\n".join(
-        f"### Reviewer {i + 1} ({v.lens})\n{fb or ''}" for i, v, fb in dissenting
-    )
-    return False, aggregated[-max_chars:], verdicts
+    return False, _aggregate_dissenting_feedback(dissenting, max_chars), verdicts

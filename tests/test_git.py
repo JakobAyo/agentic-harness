@@ -1,6 +1,6 @@
 """Unit tests for `harness_core.git.git_commit`.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
@@ -13,7 +13,9 @@ from unittest.mock import MagicMock, patch
 
 from harness_core.driver import ClaudeDriver
 from harness_core.git import (
+    branch_name_error,
     changed_paths,
+    checkout_branch,
     current_branch,
     git_commit,
     merge_branch,
@@ -118,6 +120,84 @@ class SpecTrailerTests(unittest.TestCase):
                           "model", "claude", ClaudeDriver(), Path(tmp) / "log.txt")
 
             self.assertEqual(mock_invoke.call_args.kwargs["stage"], "commit")
+
+
+class CommitExcludesStateDirTests(unittest.TestCase):
+    def _prompt(self, tmp, **kwargs):
+        captured = {}
+
+        def fake_run_capped(cmd, **kw):
+            captured["cmd"] = cmd
+            return 0, "committed", "", False
+
+        with patch("harness_core.agent.run_capped", side_effect=fake_run_capped):
+            git_commit(Path(tmp), "msg", "S-1", "model", "claude",
+                       ClaudeDriver(), Path(tmp) / "log.txt", **kwargs)
+        return captured["cmd"][2]
+
+    def test_prompt_forbids_staging_the_harness_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = self._prompt(tmp)
+            self.assertIn("Never stage or commit the harness state directory", prompt)
+            self.assertIn("`.harness/`", prompt)
+            self.assertIn("git restore --staged", prompt)
+
+    def test_prompt_names_a_custom_state_dir_as_well(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = self._prompt(tmp, exclude_paths=["build/state/", ".harness"])
+            self.assertIn("`.harness/`, `build/state/`", prompt)
+            self.assertEqual(prompt.count("`.harness/`"), 1)
+
+
+class BranchNameValidationTests(unittest.TestCase):
+    def test_accepts_ordinary_branch_names(self):
+        for good in ("main", "feature/search-box", "fix-42", "release/1.2.3"):
+            with self.subTest(branch=good):
+                self.assertIsNone(branch_name_error(good))
+
+    def test_rejects_option_like_and_malformed_names(self):
+        for bad in ("", "-b", "--force", "a..b", "a b", "x.lock", "a~1",
+                    "a^", "a:b", "trailing/", "@{-1}", "HEAD"):
+            with self.subTest(branch=bad):
+                self.assertIsNotNone(branch_name_error(bad))
+
+    def test_leading_dash_message_is_specific(self):
+        self.assertIn("must not start with '-'", branch_name_error("-x"))
+
+    def test_checkout_branch_refuses_invalid_name_without_touching_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = _init_repo(project_dir)
+
+            err = checkout_branch(project_dir, "--orphan", base=base)
+
+            self.assertIn("invalid branch name", err)
+            self.assertEqual(current_branch(project_dir), base)
+            self.assertFalse(switch_branch(project_dir, "bad..name", base=base))
+            self.assertEqual(current_branch(project_dir), base)
+
+    def test_checkout_branch_reports_git_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            _init_repo(project_dir)
+
+            err = checkout_branch(project_dir, "feature/x", base="no-such-base")
+
+            self.assertIsNotNone(err)
+            self.assertIn("git checkout of 'feature/x' failed", err)
+            self.assertNotEqual(current_branch(project_dir), "feature/x")
+
+    def test_branch_named_like_a_file_is_still_treated_as_a_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            base = _init_repo(project_dir)
+            # A branch that shares its name with a tracked file must check
+            # out the branch, not restore the file.
+            _run(project_dir, "branch", "README.md")
+
+            self.assertIsNone(checkout_branch(project_dir, "README.md"))
+            self.assertEqual(current_branch(project_dir), "README.md")
+            self.assertIsNone(checkout_branch(project_dir, base))
 
 
 class BranchHelperTests(unittest.TestCase):

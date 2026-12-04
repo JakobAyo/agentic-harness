@@ -2,7 +2,7 @@
 outcomes, in particular the three-state PASS / FAIL / no-verdict-emitted
 distinction (see spec S-011).
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
@@ -119,6 +119,29 @@ class ReviewPanelTests(unittest.TestCase):
         no_verdict_line = next(line for line in lines if "scope" in line)
         self.assertIn("no verdict emitted", no_verdict_line)
         self.assertIn("/tmp/r3.log", no_verdict_line)
+
+
+class ReviewPanelShortTests(unittest.TestCase):
+    """S-025: when the fast path fires, only one lensed verdict is returned;
+    the per-lens breakdown must not appear (reviewer_panel is a no-op)."""
+
+    def test_single_lensed_verdict_shows_no_breakdown(self):
+        reporter, stream = _reporter()
+        # Fast-path: only the correctness reviewer ran and passed.
+        verdicts = [ReviewerVerdict(lens="correctness", passed=True,
+                                    log_path=Path("/tmp/r1.log"), verdict=True)]
+        reporter.review_panel(verdicts)
+        self.assertEqual(stream.getvalue(), "")
+
+    def test_review_result_with_single_lensed_verdict_shows_no_count(self):
+        reporter, stream = _reporter()
+        verdicts = [ReviewerVerdict(lens="correctness", passed=True,
+                                    log_path=Path("/tmp/r1.log"), verdict=True)]
+        reporter.review_result(True, 1.0, Path("/tmp/r.log"), verdicts)
+        out = stream.getvalue()
+        self.assertIn("acceptance criteria met", out)
+        # Only one lensed reviewer → not treated as a panel → no "X/Y passed" count.
+        self.assertNotIn("passed", out.split("acceptance criteria met")[1] if "acceptance criteria met" in out else "")
 
 
 class ReviewResultPanelSummaryTests(unittest.TestCase):
