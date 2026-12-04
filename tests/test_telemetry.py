@@ -2,7 +2,7 @@
 project slug, run ids, event routing, envelope shape, and the
 never-fails-a-run guarantees.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

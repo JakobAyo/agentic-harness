@@ -1,6 +1,6 @@
 """Unit tests for the gate-aggregation logic in `harness_core.runner`.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """Unit tests for `harness_core.cli` -- run-crash telemetry wiring (S-010).
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

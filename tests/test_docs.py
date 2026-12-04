@@ -1,7 +1,7 @@
 """Unit tests for `harness_core.docs` (feature-completion README/CHANGELOG
 updates -- see spec S-004).
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

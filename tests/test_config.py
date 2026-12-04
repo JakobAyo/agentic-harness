@@ -1,7 +1,7 @@
 """Unit tests for `harness_core.config` -- env-overridable defaults, in
 particular how `HARNESS_DRIVER` picks up per-driver fallback models/bin/skills.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
