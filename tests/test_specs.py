@@ -101,6 +101,51 @@ class LoadSpecsBranchTests(unittest.TestCase):
             self.assertEqual(specs[1].branch, "feature/search-box")
 
 
+class LoadSpecsInvalidBranchTests(unittest.TestCase):
+    def test_rejects_unsafe_branch_names(self):
+        for bad in ("-evil", "--upload-pack=x", "feature..x", "has space",
+                    "ends.lock", "bad~name", "feature/", "@{-1}"):
+            with self.subTest(branch=bad), tempfile.TemporaryDirectory() as d:
+                dir_path = Path(d)
+                _write_spec(dir_path, "001-spec.md", "feat",
+                            branch_line=f'"{bad}"')
+                with self.assertRaises(ValueError) as cm:
+                    load_specs(dir_path)
+                msg = str(cm.exception)
+                self.assertIn("invalid branch name", msg)
+                self.assertIn("001-spec.md", msg)
+
+
+class LoadSpecsIdValidationTests(unittest.TestCase):
+    def test_accepts_safe_ids(self):
+        for good in ("S-001", "fix_42", "v1.2.3", "abc"):
+            with self.subTest(id=good), tempfile.TemporaryDirectory() as d:
+                dir_path = Path(d)
+                _write_spec(dir_path, "001-spec.md", "feat", spec_id=good)
+                self.assertEqual(load_specs(dir_path)[0].id, good)
+
+    def test_rejects_ids_that_are_unsafe_path_components(self):
+        for bad in ("..", ".", "../escape", "a/b", "a\\b", "has space",
+                    "/abs", "s\u00e9"):
+            with self.subTest(id=bad), tempfile.TemporaryDirectory() as d:
+                dir_path = Path(d)
+                _write_spec(dir_path, "001-spec.md", "feat", spec_id=f'"{bad}"')
+                with self.assertRaises(ValueError) as cm:
+                    load_specs(dir_path)
+                msg = str(cm.exception)
+                self.assertIn("invalid spec id", msg)
+                self.assertIn("001-spec.md", msg)
+
+    def test_filename_stem_fallback_is_validated_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            dir_path = Path(d)
+            (dir_path / "bad name.md").write_text(
+                "---\ntitle: no id\n---\n\nBody.\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as cm:
+                load_specs(dir_path)
+            self.assertIn("invalid spec id 'bad name'", str(cm.exception))
+
+
 class LoadSpecsReviewPanelTests(unittest.TestCase):
     def test_review_panel_set(self):
         with tempfile.TemporaryDirectory() as d:

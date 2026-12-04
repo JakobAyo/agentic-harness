@@ -12,7 +12,7 @@ from .config import Settings
 from .docs import update_changelog, update_readme_best_effort
 from .environment import resolve_profile
 from .git import (
-    current_branch, git_commit, is_git_repo, merge_branch, switch_branch,
+    checkout_branch, current_branch, git_commit, is_git_repo, merge_branch,
     tree_fingerprint, working_tree_clean, working_tree_diff,
 )
 from .reporter import Reporter
@@ -152,6 +152,17 @@ def _emit_spec_outcome(*, status: str, attempt: int, settings: Settings,
         )
     except Exception:
         pass
+
+
+def _state_exclusions(settings: Settings) -> list[str]:
+    """Project-relative path(s) of the harness state dir, for the commit
+    step to keep out of the index. Empty when the state dir lives outside
+    the project (nothing to exclude beyond the default `.harness/`)."""
+    try:
+        rel = settings.state_dir.resolve().relative_to(settings.project_dir.resolve())
+    except (ValueError, OSError):
+        return []
+    return [rel.as_posix()] if rel.parts else []
 
 
 def process_spec(spec: Spec, verify_cmds: list[str], state: State,
@@ -394,6 +405,7 @@ def process_spec(spec: Spec, verify_cmds: list[str], state: State,
                         settings.agent_timeout,
                         settings.debug,
                         settings.terminal,
+                        exclude_paths=_state_exclusions(settings),
                     )
                     if commit is not None:
                         reporter.committed(commit)
@@ -496,6 +508,7 @@ def _finish_feature_group(base_branch: str, branch: str, group_specs: list[Spec]
         settings.coding_model, settings.claude_bin, settings.driver,
         log_base / "docs-commit.log", settings.agent_timeout,
         settings.debug, settings.terminal,
+        exclude_paths=_state_exclusions(settings),
     )
     reporter.feature_docs_updated(branch, commit)
 
@@ -536,8 +549,22 @@ def run_specs(specs: list[Spec], state: State, settings: Settings,
             continue
 
         if use_branching and spec.branch is not None and spec.branch != active_branch:
-            switch_branch(settings.project_dir, base_branch)
-            switch_branch(settings.project_dir, spec.branch, base=base_branch)
+            # A failed checkout is fatal: carrying on would commit this spec's
+            # work onto whatever branch happens to be checked out (usually the
+            # base branch), silently bypassing the feature-branch workflow.
+            err = (checkout_branch(settings.project_dir, base_branch)
+                   or checkout_branch(settings.project_dir, spec.branch,
+                                      base=base_branch))
+            if err:
+                reporter.warn(
+                    f"could not switch to branch '{spec.branch}' for spec "
+                    f"{spec.id}: {err}. Fix the branch (or the working tree) "
+                    "and re-run to resume."
+                )
+                state.save()
+                reporter.summary()
+                reporter.run_halted(spec.id)
+                return 1
             active_branch = spec.branch
             group_specs = []
 

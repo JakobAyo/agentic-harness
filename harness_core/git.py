@@ -110,13 +110,20 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
                bin: str, driver, log_path: Path,
                timeout: int = DEFAULT_AGENT_TIMEOUT,
                debug: bool = False,
-               terminal: str | None = None) -> str | None:
+               terminal: str | None = None,
+               exclude_paths: list[str] | None = None) -> str | None:
     """Hand staging + commit to the git-committer agent, routed through the
     same driver as every other agent call so the invocation stays in one
     place. ``spec_id`` is the driving spec's id, appended as a `Spec: <id>`
     trailer so the commit stays linked to its spec.
+
+    The harness's own state directory (``.harness/`` plus any extra
+    project-relative ``exclude_paths``, e.g. a custom ``--state-dir``) must
+    never be committed; the prompt tells the agent so explicitly.
     """
     before = _head(project_dir)
+    excluded = _commit_exclusions(exclude_paths)
+    excluded_list = ", ".join(f"`{p}`" for p in excluded)
     prompt = (
         f"Commit the current changes ({message}). "
         "You are running unattended: nobody is available to answer a question, "
@@ -128,6 +135,11 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
         "needs information you genuinely cannot obtain, still commit -- use the "
         "closest compliant message you can construct and explain the substitution "
         "in your final message, rather than leaving the work uncommitted.\n\n"
+        f"Never stage or commit the harness state directory ({excluded_list}) "
+        "or anything inside it: it holds the harness's own state and logs, not "
+        "project work. If any of it is staged -- e.g. picked up by `git add -A` "
+        "or `git add .` -- unstage it with `git restore --staged -- <path>` "
+        "before committing.\n\n"
         f"Append this trailer verbatim to the commit message, as its own "
         f"paragraph after a blank line: Spec: {spec_id}"
     )
@@ -139,6 +151,20 @@ def git_commit(project_dir: Path, message: str, spec_id: str, model: str,
     # mistaken for this spec's commit.
     after = _head(project_dir)
     return after if after and after != before else None
+
+
+def _commit_exclusions(extra: list[str] | None) -> list[str]:
+    """`.harness/` plus any extra paths, normalised to a trailing-slash
+    directory form and de-duplicated in order."""
+    out: list[str] = []
+    for p in [".harness", *(extra or [])]:
+        p = p.strip().replace("\\", "/").rstrip("/")
+        if not p or p == ".":
+            continue
+        p = f"{p}/"
+        if p not in out:
+            out.append(p)
+    return out
 
 
 def _head(project_dir: Path) -> str:
@@ -169,19 +195,64 @@ def _branch_exists(project_dir: Path, branch: str) -> bool:
     return r.returncode == 0
 
 
-def switch_branch(project_dir: Path, branch: str, base: str | None = None) -> bool:
+def branch_name_error(branch: str) -> str | None:
+    """Why `branch` is not a safe branch name, or None if it is.
+
+    A name is rejected when it is empty, starts with ``-`` (git would parse
+    it as an option), or fails ``git check-ref-format --branch``. A name that
+    git *expands* (e.g. ``@{-1}``) is rejected too: the harness only ever
+    checks out the literal name written in the spec.
+    """
+    if not branch:
+        return "branch name is empty"
+    if branch.startswith("-"):
+        return f"invalid branch name '{branch}': must not start with '-'"
+    try:
+        r = subprocess.run(
+            ["git", "check-ref-format", "--branch", branch],
+            capture_output=True, text=True,
+        )
+    except OSError as e:
+        return f"cannot validate branch name '{branch}': {e}"
+    if r.returncode != 0 or r.stdout.strip() != branch:
+        return (f"invalid branch name '{branch}': rejected by "
+                "`git check-ref-format --branch`")
+    return None
+
+
+def checkout_branch(project_dir: Path, branch: str,
+                    base: str | None = None) -> str | None:
     """Check out `branch`, creating it from `base` (or HEAD) if it doesn't exist.
 
     Idempotent: a `branch` that already exists locally is just checked out,
     so calling this twice in a row (e.g. resuming a halted run) doesn't fail
-    on "branch already exists". Returns whether the checkout succeeded.
+    on "branch already exists". Returns None on success, otherwise a
+    human-readable reason the checkout failed (invalid name or git's stderr).
     """
+    for name in (branch, base):
+        if name is None:
+            continue
+        err = branch_name_error(name)
+        if err:
+            return err
     if _branch_exists(project_dir, branch):
-        cmd = ["git", "checkout", branch]
+        # `--` after the name pins it as a revision, never a pathspec.
+        cmd = ["git", "checkout", branch, "--"]
     else:
-        cmd = ["git", "checkout", "-b", branch] + ([base] if base else [])
+        # `refs/heads/<base>` (validated above) can't be mistaken for an
+        # option or a path; `-b <name>` takes its value positionally.
+        cmd = (["git", "checkout", "-b", branch]
+               + ([f"refs/heads/{base}"] if base else []) + ["--"])
     r = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True)
-    return r.returncode == 0
+    if r.returncode == 0:
+        return None
+    detail = (r.stderr or r.stdout).strip() or f"exit code {r.returncode}"
+    return f"git checkout of '{branch}' failed: {detail}"
+
+
+def switch_branch(project_dir: Path, branch: str, base: str | None = None) -> bool:
+    """Boolean form of :func:`checkout_branch`: whether the checkout succeeded."""
+    return checkout_branch(project_dir, branch, base) is None
 
 
 def merge_branch(project_dir: Path, into_branch: str, feature_branch: str,
