@@ -550,8 +550,12 @@ class BaselineGateTests(unittest.TestCase):
             spec = Spec(id="S-1", title="Do a thing", verify=["gate"], body="",
                        path=state_dir / "S-1.md", content_hash="hash")
 
+            # The gate is red at baseline too, so it never counts against the
+            # attempt and the spec reaches the commit step -- stub it so the
+            # test never shells out to a real agent binary.
             with patch.object(runner, "invoke_agent", return_value=(True, "")), \
-                 patch.object(runner, "run_command", return_value=(1, "boom")):
+                 patch.object(runner, "run_command", return_value=(1, "boom")), \
+                 patch.object(runner, "git_commit", return_value=None):
                 runner.process_spec(spec, ["gate"], state, settings, reporter)
 
             path = telemetry_dir / slug / spec.id / run_id / "events.jsonl"
