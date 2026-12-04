@@ -4,7 +4,7 @@ Network-free: we exercise ANSI stripping, message chunking, and the TeeStream
 fan-out (the parts with real logic and edge cases). Sending itself is a thin
 urllib wrapper and is not exercised here.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

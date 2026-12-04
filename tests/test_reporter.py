@@ -2,7 +2,7 @@
 outcomes, in particular the three-state PASS / FAIL / no-verdict-emitted
 distinction (see spec S-011).
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

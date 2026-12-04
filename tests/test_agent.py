@@ -1,6 +1,6 @@
 """Unit tests for `harness_core.agent.build_prompt` and `invoke_agent`.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

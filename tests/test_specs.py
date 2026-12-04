@@ -1,7 +1,7 @@
 """Unit tests for `harness_core.specs`: frontmatter `type` parsing and the
 type -> review-weight mapping.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

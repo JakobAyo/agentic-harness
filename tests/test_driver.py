@@ -1,7 +1,7 @@
 """Unit tests for `harness_core.driver` -- the claude driver's command
 construction and result parsing.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
