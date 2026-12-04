@@ -6,7 +6,33 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Telemetry opt-out**: `HARNESS_TELEMETRY=0` (or `false`/`off`/`no`) or
+  `--no-telemetry` disables local telemetry entirely. The telemetry directory
+  is now created owner-only (0700).
+- **`--env-file PATH`** names the one `.env` file to load; the harness prints
+  `harness: loaded settings from <path>` to stderr whenever it loads one.
+- **GitHub Actions CI** (ruff + pytest on Python 3.9–3.14), Dependabot for
+  actions, `SECURITY.md`, and package metadata (classifiers, keywords, URLs).
+- Reference docs under `docs/` (configuration, architecture, telemetry,
+  Telegram, writing specs); the README is now a short overview.
+
+### Security
+- **`.env` only supplies `HARNESS_*` keys (plus `TERMINAL`)**. Other keys,
+  such as a project's own secrets, are no longer exported to the agent and
+  gate processes.
+- **The state dir (`.harness/`) is added to the target repo's
+  `.git/info/exclude`**, and the commit step is told never to stage it, so
+  run logs (full prompts and gate output) cannot end up in project history.
+- **Spec ids must match `[A-Za-z0-9._-]+`** and may not be `.`/`..`, so an id
+  can no longer write logs or telemetry outside the state dir.
+- **Branch names from specs are validated** with `git check-ref-format`, and
+  a failed branch checkout now halts the run instead of committing the spec
+  onto the base branch.
+
 ### Changed
+- Minimum Python is now **3.9** (it was documented as 3.8 but never worked
+  there); the suite is verified on 3.9.
 - **Every panel reviewer now runs on every attempt**, including the attempt
   that is about to be committed. The panel previously escalated: the
   correctness lens ran alone and the rest ran only after it returned FAIL. Any

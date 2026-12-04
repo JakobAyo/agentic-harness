@@ -4,7 +4,7 @@ Verifies that the documented output formats in shipped skill files are
 compatible with the harness's own parsers — keeping the docs and the
 parsers from drifting apart.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations

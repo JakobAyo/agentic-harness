@@ -2,7 +2,7 @@
 (delivered skills, the `.harness/` state dir) out of the target repo via
 `.git/info/exclude`.
 
-Run with:  python -m unittest discover -s tests
+Run with:  python -m pytest
 """
 
 from __future__ import annotations
