@@ -3,6 +3,15 @@
 
 # Local configuration (copy .env.example -> .env). Never commit secrets/paths.
 .env
+.env.*
+!.env.example
+
+# Claude Code per-user settings
+.claude/settings.local.json
+
+# Private spec backlog (only the template is tracked)
+specs/*
+!specs/TEMPLATE.md
 
 # Python
 __pycache__/
@@ -11,8 +20,15 @@ __pycache__/
 venv/
 .mypy_cache/
 .pytest_cache/
+.ruff_cache/
+
+# Packaging / build artifacts
+dist/
+build/
+*.egg-info/
 
 # Editor / OS
 .DS_Store
+Thumbs.db
 .idea/
 .vscode/
