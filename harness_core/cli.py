@@ -14,7 +14,7 @@ from .environment import known_stacks, resolve_profile
 from .git import is_git_repo, working_tree_clean
 from .reporter import Reporter
 from .runner import resolve_gates, run_specs
-from .skills import sync_agent_skills
+from .skills import exclude_state_dir, sync_agent_skills
 from .state import State
 from .specs import Spec, load_specs
 from .telegram import TeeStream, TelegramNotifier
@@ -309,6 +309,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             cmd_dry_run(specs, state, settings, reporter)
             return 0
+
+        # Keep the state dir (logs with full prompts + gate output) out of the
+        # target repo before anything is written there. Done ahead of the
+        # dirty-tree check so a previous run's untracked .harness/ doesn't
+        # count as an uncommitted change.
+        exclude_state_dir(settings.project_dir, settings.state_dir)
 
         if (not args.allow_dirty and is_git_repo(settings.project_dir)
                 and not working_tree_clean(settings.project_dir)):

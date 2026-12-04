@@ -150,6 +150,72 @@ class NoTelemetryFlagTests(unittest.TestCase):
             self.assertFalse(telemetry_dir.exists())
 
 
+class StateDirExcludeWiringTests(unittest.TestCase):
+    """A real run git-excludes the in-project state dir before the dirty-tree
+    check; --dry-run leaves the target repo untouched."""
+
+    def setUp(self):
+        telemetry.reset_for_tests()
+        self.addCleanup(telemetry.reset_for_tests)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name).resolve()
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        self.exclude = self.project / ".git" / "info" / "exclude"
+        spec_path = self.tmp / "S-1.md"
+        spec_path.write_text("## Goal\n\nx\n", encoding="utf-8")
+        self.spec = Spec(id="S-1", title="x", verify=None, body="",
+                         path=spec_path, content_hash="h")
+
+    def _main(self, extra: list[str]) -> int:
+        import subprocess
+        real_run = subprocess.run
+
+        def fake_run(cmd, *a, **kw):  # only the driver preflight is faked
+            if cmd and cmd[0] == "git":
+                return real_run(cmd, *a, **kw)
+            return MagicMock(returncode=0)
+
+        argv = ["--specs", str(self.tmp), "--project-dir", str(self.project),
+                "--no-telemetry"] + extra
+        with patch.dict("os.environ", {"PATH": os.environ.get("PATH", "")}, clear=True), \
+             patch("harness_core.cli.find_dotenv", return_value=None), \
+             patch("harness_core.cli.load_specs", return_value=[self.spec]), \
+             patch("harness_core.cli.subprocess.run", side_effect=fake_run), \
+             patch("harness_core.cli.sync_agent_skills", return_value=[]), \
+             patch("harness_core.cli.run_specs", return_value=0), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            return cli.main(argv)
+
+    def _exclude_lines(self) -> list[str]:
+        if not self.exclude.is_file():
+            return []
+        return self.exclude.read_text(encoding="utf-8").splitlines()
+
+    def test_run_excludes_default_state_dir(self):
+        self.assertEqual(self._main([]), 0)
+        self.assertIn("/.harness/", self._exclude_lines())
+
+    def test_leftover_state_dir_does_not_trip_the_dirty_check(self):
+        (self.project / ".harness" / "logs").mkdir(parents=True)
+        (self.project / ".harness" / "state.json").write_text("{}")
+
+        self.assertEqual(self._main([]), 0)
+
+    def test_custom_state_dir_inside_project_is_excluded(self):
+        self.assertEqual(self._main(["--state-dir", str(self.project / "var" / "h")]), 0)
+        self.assertIn("/var/h/", self._exclude_lines())
+
+    def test_dry_run_does_not_touch_the_exclude_file(self):
+        before = self._exclude_lines()
+        self.assertEqual(self._main(["--dry-run"]), 0)
+        self.assertEqual(self._exclude_lines(), before)
+
+
 class EnvFileTests(unittest.TestCase):
     """`--env-file` picks the only .env file read; the loaded file is
     announced with one stderr line, and nothing is printed when none is."""
